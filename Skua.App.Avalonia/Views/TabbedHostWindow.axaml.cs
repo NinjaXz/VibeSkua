@@ -3278,6 +3278,83 @@ public partial class TabbedHostWindow : Window
         }
     }
 
+    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
+
+    // Asks every client of this window (not other host windows) to write its Script log to one new folder. Each tab
+    // is numbered by its position in this window's tab strip, which names its file ("<Script>-P<n>.txt").
+    private async void MenuItem_SaveAllLogs_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+
+        List<(IntPtr Hwnd, int Position)> targets = new();
+        int position = 0;
+        foreach (TabItem tab in InstancesTabControl.Items.OfType<TabItem>())
+        {
+            if (!_tabs.TryGetValue(tab, out TabInfo? info))
+                continue;
+            position++;
+            if (info.ChildHwnd != IntPtr.Zero && info.Process is { HasExited: false })
+                targets.Add((info.ChildHwnd, position));
+        }
+
+        if (targets.Count == 0)
+        {
+            dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+            return;
+        }
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
+        {
+            Title = "Choose where to save the logs",
+            AllowMultiple = false
+        });
+        var pickedFolder = folders.FirstOrDefault();
+        if (pickedFolder is null)
+            return;
+        string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
+        if (string.IsNullOrWhiteSpace(baseFolder))
+            return;
+
+        if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
+        try
+        {
+            string exportFolder = Path.Combine(baseFolder, $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}");
+            Directory.CreateDirectory(exportFolder);
+
+            string requestDir = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport");
+            Directory.CreateDirectory(requestDir);
+            await File.WriteAllTextAsync(Path.Combine(requestDir, $"{Environment.ProcessId}.req"), exportFolder);
+
+            foreach ((IntPtr hwnd, int pos) in targets)
+                PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(pos), new IntPtr(Environment.ProcessId));
+
+            // Clients write in the background; wait until every one has written its file, or give up after 10 s.
+            int saved = 0;
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                await Task.Delay(200);
+                saved = targets.Count(t => Directory.EnumerateFiles(exportFolder, $"*-P{t.Position}.txt").Any());
+                if (saved == targets.Count)
+                    break;
+            }
+
+            string message = saved == targets.Count
+                ? $"Saved the Script logs of {saved} client(s) to:\r\n{exportFolder}"
+                : $"Saved {saved} of {targets.Count} Script logs to:\r\n{exportFolder}\r\n\r\nSome clients did not answer in time.";
+            DialogResult result = dialogService.ShowMessageBox(message, "Save All Logs", "Open Folder", "OK");
+            if (result.Text == "Open Folder")
+                Process.Start(new ProcessStartInfo { FileName = exportFolder, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            dialogService.ShowMessageBox($"Could not save the logs:\r\n{ex.Message}", "Save All Logs");
+        }
+        finally
+        {
+            if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
+        }
+    }
+
     private void UpdateGridViewBorderColor()
     {
         if (_isGridViewEnabled)

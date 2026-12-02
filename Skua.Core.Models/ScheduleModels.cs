@@ -56,6 +56,10 @@ public class ScheduleScriptStep
 
     [JsonPropertyName("Storage")]
     public string? Storage { get; set; }
+
+    /// <summary>Options profile for this step: null = the step's own options (Storage), "default" or a profile's storage.</summary>
+    [JsonPropertyName("OptionsProfile")]
+    public string? OptionsProfile { get; set; }
 }
 
 public class ScheduleTriggerConfig

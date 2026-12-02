@@ -33,5 +33,11 @@ public partial class ScriptItemViewModel : ObservableObject
 
     public System.Guid Id { get; set; } = System.Guid.NewGuid();
 
-    public string Storage => $"Queue_{System.IO.Path.GetFileNameWithoutExtension(Path)}_{Id}";
+    /// <summary>Options profile the Manager chose for this item: null = the item's own options, "default" or a profile's storage.</summary>
+    public string? OptionsProfile { get; set; }
+
+    // Null (the script's own Default options) when the Manager chose Default.
+    public string? Storage => OptionsProfile is null
+        ? $"Queue_{System.IO.Path.GetFileNameWithoutExtension(Path)}_{Id}"
+        : Services.ScriptOptionProfiles.StorageFor(OptionsProfile);
 }

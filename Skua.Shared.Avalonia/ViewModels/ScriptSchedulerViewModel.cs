@@ -282,6 +282,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
         public string Path { get; set; } = string.Empty;
         public Guid Id { get; set; }
         public string Name { get; set; } = string.Empty;
+        public string? OptionsProfile { get; set; }
     }
 
     [RelayCommand]
@@ -299,7 +300,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
 
         try
         {
-            var data = ScriptQueue.Select(x => new SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name }).ToList();
+            var data = ScriptQueue.Select(x => new SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name, OptionsProfile = x.OptionsProfile }).ToList();
             File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(data, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
             _dialogService.ShowMessageBox("Playlist saved successfully.", "Save Playlist");
         }
@@ -345,7 +346,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
                 {
                     if (File.Exists(item.Path))
                     {
-                        var vm = new ScriptItemViewModel(item.Path) { Id = item.Id };
+                        var vm = new ScriptItemViewModel(item.Path) { Id = item.Id, OptionsProfile = item.OptionsProfile };
                         if (!string.IsNullOrEmpty(item.Name))
                             vm.Name = item.Name;
                         ScriptQueue.Add(vm);

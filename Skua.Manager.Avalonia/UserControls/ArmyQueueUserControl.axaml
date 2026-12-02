@@ -4,6 +4,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:Skua.Manager.Avalonia.ViewModels"
              xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+             xmlns:sharedOptions="clr-namespace:Skua.Shared.Avalonia.Controls.Options;assembly=Skua.Shared.Avalonia"
              x:Class="Skua.Manager.Avalonia.UserControls.ArmyQueueUserControl"
              x:DataType="vm:ArmyQueueViewModel"
              d:DesignWidth="850"
@@ -297,21 +298,24 @@
                                             <materialIcons:MaterialIcon Kind="FolderOpenOutline" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Button>
 
-                                        <!-- Configure Options Button (Only visible when script is set!) -->
-                                        <Button Grid.Column="4"
-                                                Classes="skua-button"
-                                                Height="24"
-                                                Padding="8,0"
-                                                VerticalAlignment="Center"
-                                                ToolTip.Tip="Configure options for this squad's script"
-                                                IsVisible="{Binding SelectedStep.HasStepScript}"
-                                                Command="{Binding EditStepScriptConfigCommand}"
-                                                CommandParameter="{Binding SelectedStep}">
-                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                <materialIcons:MaterialIcon Kind="TuneVertical" Width="13" Height="13" />
-                                                <TextBlock Text="Options" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
+                                        <!-- Options profile + Configure Options Button (Only visible when script is set!) -->
+                                        <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                                    IsVisible="{Binding SelectedStep.HasStepScript}">
+                                            <sharedOptions:ScriptOptionProfileComboBox DataContext="{Binding SelectedStep.OptionsProfile}"
+                                                                                       Width="120" Height="24" MinHeight="24" Padding="6,0" FontSize="10" />
+                                            <Button Classes="skua-button"
+                                                    Height="24"
+                                                    Padding="8,0"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip.Tip="Configure the selected options for this squad's script"
+                                                    Command="{Binding EditStepScriptConfigCommand}"
+                                                    CommandParameter="{Binding SelectedStep}">
+                                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                    <materialIcons:MaterialIcon Kind="TuneVertical" Width="13" Height="13" />
+                                                    <TextBlock Text="Options" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
 
                                         <!-- Clear Button (Only visible when script is set!) -->
                                         <Button Grid.Column="5"
@@ -411,6 +415,11 @@
                                                             Command="{Binding BrowseScriptCommand}">
                                                         <materialIcons:MaterialIcon Kind="FolderOpenOutline" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                     </Button>
+
+                                                    <!-- Options profile (Only visible when custom script is set!) -->
+                                                    <sharedOptions:ScriptOptionProfileComboBox DataContext="{Binding OptionsProfile}"
+                                                                                               IsVisible="{Binding $parent[StackPanel].DataContext.HasCustomScript}"
+                                                                                               Width="110" Height="24" MinHeight="24" Padding="6,0" FontSize="10" />
 
                                                     <!-- Configure Options Button (Only visible when custom script is set!) -->
                                                     <Button Classes="skua-button"
