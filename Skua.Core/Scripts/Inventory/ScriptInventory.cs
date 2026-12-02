@@ -67,17 +67,19 @@ public partial class ScriptInventory : IScriptInventory
 
     public bool SyncClassEquip() => Flash.Call<bool>("syncClassEquip");
 
-    // A class's flag can be stale on Game4000 (see SyncClassEquip): before answering "not equipped" for a class,
-    // correct the flags from the game's equipment data and look again.
+    // A class's flag can be stale on Game4000 either way (see SyncClassEquip): the old class can still read as
+    // equipped, or the new one as not. For a class, correct the flags from the game's equipment data before
+    // answering from them.
     public bool IsEquipped(int id)
     {
         IScriptInventory inventory = this;
         if (!inventory.TryGetItem(id, out InventoryItem? item))
             return false;
-        if (item!.Equipped)
-            return true;
-        return item.Category == ItemCategory.Class && SyncClassEquip()
-            && inventory.TryGetItem(id, out item) && item!.Equipped;
+        if (item!.Category != ItemCategory.Class)
+            return item.Equipped;
+        if (SyncClassEquip() && !inventory.TryGetItem(id, out item))
+            return false;
+        return item!.Equipped;
     }
 
     public bool IsEquipped(string name)
@@ -85,10 +87,11 @@ public partial class ScriptInventory : IScriptInventory
         IScriptInventory inventory = this;
         if (!inventory.TryGetItem(name, out InventoryItem? item))
             return false;
-        if (item!.Equipped)
-            return true;
-        return item.Category == ItemCategory.Class && SyncClassEquip()
-            && inventory.TryGetItem(name, out item) && item!.Equipped;
+        if (item!.Category != ItemCategory.Class)
+            return item.Equipped;
+        if (SyncClassEquip() && !inventory.TryGetItem(name, out item))
+            return false;
+        return item!.Equipped;
     }
 
     public void EquipItem(int id)

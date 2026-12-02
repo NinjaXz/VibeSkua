@@ -720,11 +720,11 @@ public partial class MainWindow : Window
         }
         else if (uMsg == WM_SKUA_SAVE_LOGS)
         {
-            // wParam: this tab's 1-based position in the host window; lParam: the host's PID, which names the
-            // request file holding the target folder (one file per host window, so windows don't collide).
+            // wParam: this tab's 1-based position in the host window; lParam: the export's token, which names the
+            // request file holding the target folder (one file per export, so simultaneous exports don't collide).
             int position = wParam.ToInt32();
-            int hostPid = lParam.ToInt32();
-            Task.Run(() => SaveScriptLogForHost(position, hostPid));
+            int requestToken = lParam.ToInt32();
+            Task.Run(() => SaveScriptLogForHost(position, requestToken));
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_JUMP_MAP)
@@ -889,7 +889,7 @@ public partial class MainWindow : Window
                 {
                     string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
                     var scheduler = Ioc.Default.GetRequiredService<Skua.Shared.Avalonia.ViewModels.ScriptSchedulerViewModel>();
-                    var resolvedItems = new System.Collections.Generic.List<(string path, string name, Guid id)>();
+                    var resolvedItems = new System.Collections.Generic.List<(string path, string name, Guid id, string? profile)>();
 
                     if (System.IO.File.Exists(tempFile))
                     {
@@ -906,6 +906,7 @@ public partial class MainWindow : Window
                                         string rawPath = string.Empty;
                                         string rawName = string.Empty;
                                         Guid id = Guid.NewGuid();
+                                        string? profile = null;
 
                                         if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                                         {
@@ -919,6 +920,9 @@ public partial class MainWindow : Window
                                                 rawName = nProp.GetString() ?? string.Empty;
                                             if (el.TryGetProperty("Id", out var idProp) && idProp.TryGetGuid(out var parsedGuid))
                                                 id = parsedGuid;
+                                            // The options profile the host chose for this queued script
+                                            if ((el.TryGetProperty("OptionsProfile", out var opProp) || el.TryGetProperty("optionsProfile", out opProp)) && opProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                                                profile = opProp.GetString();
                                         }
 
                                         if (string.IsNullOrWhiteSpace(rawPath))
@@ -945,7 +949,7 @@ public partial class MainWindow : Window
                                         if (System.IO.File.Exists(resolved))
                                         {
                                             string displayName = !string.IsNullOrWhiteSpace(rawName) ? rawName : System.IO.Path.GetFileNameWithoutExtension(resolved);
-                                            resolvedItems.Add((resolved, displayName, id));
+                                            resolvedItems.Add((resolved, displayName, id, profile));
                                         }
                                     }
                                 }
@@ -961,9 +965,9 @@ public partial class MainWindow : Window
                             try
                             {
                                 scheduler.ScriptQueue.Clear();
-                                foreach (var (p, n, id) in resolvedItems)
+                                foreach (var (p, n, id, profile) in resolvedItems)
                                 {
-                                    var vm = new Skua.Shared.Avalonia.ViewModels.ScriptItemViewModel(p) { Id = id };
+                                    var vm = new Skua.Shared.Avalonia.ViewModels.ScriptItemViewModel(p) { Id = id, OptionsProfile = profile };
                                     if (!string.IsNullOrEmpty(n)) vm.Name = n;
                                     scheduler.ScriptQueue.Add(vm);
                                 }
@@ -1157,11 +1161,12 @@ public partial class MainWindow : Window
 
     // Writes this client's Script log as "<Script>-P<position>.txt" into the folder the host window asked for. The
     // account name is left out on purpose so the exported logs can be shared.
-    private static void SaveScriptLogForHost(int position, int hostPid)
+    // requestToken names the request file of this export (the host gives each export its own).
+    private static void SaveScriptLogForHost(int position, int requestToken)
     {
         try
         {
-            string requestFile = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport", $"{hostPid}.req");
+            string requestFile = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport", $"{requestToken}.req");
             if (!File.Exists(requestFile))
                 return;
 

@@ -1181,7 +1181,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
-            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name }).ToList();
+            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name, OptionsProfile = x.OptionsProfile }).ToList();
             System.IO.File.WriteAllText(tempFile, System.Text.Json.JsonSerializer.Serialize(data));
 
             foreach (var info in _tabs.Values)
@@ -3316,17 +3316,36 @@ public partial class TabbedHostWindow : Window
             return;
 
         if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
+        string? requestFile = null;
         try
         {
-            string exportFolder = Path.Combine(baseFolder, $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}");
-            Directory.CreateDirectory(exportFolder);
+            string exportFolder = CreateUniqueExportFolder(baseFolder);
 
+            // Each export has its own request file, named by a token the clients receive, so exports started at the
+            // same time (several host windows, in one process or several) never read each other's folder.
             string requestDir = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport");
             Directory.CreateDirectory(requestDir);
-            await File.WriteAllTextAsync(Path.Combine(requestDir, $"{Environment.ProcessId}.req"), exportFolder);
+            int token;
+            while (true)
+            {
+                token = Random.Shared.Next(1, int.MaxValue);
+                string candidate = Path.Combine(requestDir, $"{token}.req");
+                try
+                {
+                    await using FileStream stream = new(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                    await using StreamWriter writer = new(stream);
+                    await writer.WriteAsync(exportFolder);
+                    requestFile = candidate;
+                    break;
+                }
+                catch (IOException) when (File.Exists(candidate))
+                {
+                    // Token already in use by another export: draw again
+                }
+            }
 
             foreach ((IntPtr hwnd, int pos) in targets)
-                PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(pos), new IntPtr(Environment.ProcessId));
+                PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(pos), new IntPtr(token));
 
             // Clients write in the background; wait until every one has written its file, or give up after 10 s.
             int saved = 0;
@@ -3351,7 +3370,25 @@ public partial class TabbedHostWindow : Window
         }
         finally
         {
+            if (requestFile is not null)
+            {
+                try { File.Delete(requestFile); } catch { }
+            }
             if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
+        }
+    }
+
+    // "Logs_<date time>", with "_2", "_3"... when that folder already exists, so two exports never share a folder.
+    private static string CreateUniqueExportFolder(string baseFolder)
+    {
+        string name = $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
+        for (int n = 1; ; n++)
+        {
+            string folder = Path.Combine(baseFolder, n == 1 ? name : $"{name}_{n}");
+            if (Directory.Exists(folder) || File.Exists(folder))
+                continue;
+            Directory.CreateDirectory(folder);
+            return folder;
         }
     }
 
@@ -4686,6 +4723,13 @@ public partial class TabbedHostWindow : Window
         });
     }
 
+    // A queued script's options profile: null = its own queue options, "default" or a profile's storage.
+    private static string? ReadOptionsProfile(System.Text.Json.JsonElement item) =>
+        (item.TryGetProperty("OptionsProfile", out var prop) || item.TryGetProperty("optionsProfile", out prop))
+        && prop.ValueKind == System.Text.Json.JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
     public void BroadcastArmyScheduler(string playlistJson)
     {
         try
@@ -4702,6 +4746,7 @@ public partial class TabbedHostWindow : Window
                         {
                             string sPath = string.Empty;
                             string sName = string.Empty;
+                            string? sProfile = null;
                             if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                             {
                                 sPath = el.GetString() ?? string.Empty;
@@ -4712,6 +4757,7 @@ public partial class TabbedHostWindow : Window
                                     sPath = pProp.GetString() ?? string.Empty;
                                 if (el.TryGetProperty("Name", out var nProp) || el.TryGetProperty("name", out nProp))
                                     sName = nProp.GetString() ?? string.Empty;
+                                sProfile = ReadOptionsProfile(el);
                             }
 
                             if (!string.IsNullOrWhiteSpace(sPath))
@@ -4722,7 +4768,8 @@ public partial class TabbedHostWindow : Window
                                 {
                                     Path = sPath,
                                     Name = sName,
-                                    Id = Guid.NewGuid()
+                                    Id = Guid.NewGuid(),
+                                    OptionsProfile = sProfile
                                 });
                             }
                         }

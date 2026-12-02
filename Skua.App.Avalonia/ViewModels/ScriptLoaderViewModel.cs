@@ -260,8 +260,20 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
     // Set once the profile is picked by hand after loading the script. Until then, starting re-reads the account's
     // remembered profile, so a script loaded before login still gets that account's choice.
     private bool _profileChosenManually;
+    // A profile the launcher chose for the next start (the Manager's --script-options-profile; null = Default).
+    // Used as given rather than re-read from the account's remembered profile, which another client could change
+    // in between.
+    private bool _hasLaunchProfile;
+    private string? _launchProfile;
 
     private string ScriptKey => ScriptOptionProfiles.ScriptKey(ScriptManager.LoadedScript);
+
+    /// <summary>Makes the next start use this profile (a storage, or null for Default) and remember it for the account.</summary>
+    public void UseProfileForNextStart(string? storage)
+    {
+        _launchProfile = storage;
+        _hasLaunchProfile = true;
+    }
 
     partial void OnSelectedScriptProfileChanged(ScriptOptionProfiles.Profile? value)
     {
@@ -272,7 +284,20 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         _profileChosenManually = true;
         string? username = CurrentUsername();
         if (username is not null)
-            ScriptOptionProfiles.SetSelection(username, ScriptKey, NullIfEmpty(value.Storage));
+            SaveSelection(username, NullIfEmpty(value.Storage));
+    }
+
+    // Remembering the choice is not worth failing over: a start goes on with the profile even if it can't be saved.
+    private void SaveSelection(string username, string? storage)
+    {
+        try
+        {
+            ScriptOptionProfiles.SetSelection(username, ScriptKey, storage);
+        }
+        catch (Exception ex)
+        {
+            Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Options] Could not remember the options profile for this account: {ex.Message}");
+        }
     }
 
     private void LoadProfilesForScript()
@@ -311,10 +336,19 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             return null;
 
         string? username = CurrentUsername();
-        if (username is not null)
+        if (_hasLaunchProfile)
+        {
+            // Later starts of this script keep it too, as if it had been picked by hand.
+            _hasLaunchProfile = false;
+            RefreshScriptProfiles(_launchProfile);
+            _profileChosenManually = true;
+            if (username is not null)
+                SaveSelection(username, NullIfEmpty(SelectedScriptProfile?.Storage));
+        }
+        else if (username is not null)
         {
             if (_profileChosenManually)
-                ScriptOptionProfiles.SetSelection(username, ScriptKey, NullIfEmpty(SelectedScriptProfile?.Storage));
+                SaveSelection(username, NullIfEmpty(SelectedScriptProfile?.Storage));
             else
                 RefreshScriptProfiles(ScriptOptionProfiles.GetSelection(username, ScriptKey));
         }

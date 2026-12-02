@@ -77,6 +77,9 @@ public static class ScriptOptionProfiles
     }
 
     private static readonly string FilePath = Path.Combine(ClientFileSources.SkuaOptionsDIR, "script_option_profiles.json");
+    // Held exclusively while a change reads and replaces FilePath, so changes from several clients never interleave.
+    private static readonly string LockPath = FilePath + ".lock";
+    private static readonly string TempPath = FilePath + ".tmp";
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public sealed class Profile
@@ -87,20 +90,39 @@ public static class ScriptOptionProfiles
 
     private sealed class Data
     {
-        // Key: script file name (e.g. "ArmyLR.cs").
+        // Key: the script key (see ScriptKey, e.g. "Army/ArmyLR.cs"). Files saved before keys held the folder use
+        // the bare file name (see LegacyKey).
         public Dictionary<string, List<Profile>> Scripts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-        // Key: "<hashed account>|<script file name>"; value: the chosen profile's storage.
+        // Key: "<hashed account>|<script key>"; value: the chosen profile's storage.
         public Dictionary<string, string> Selections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
-    public static string ScriptKey(string scriptPath) => Path.GetFileName(scriptPath);
-
-    public static List<Profile> GetProfiles(string scriptKey)
+    /// <summary>
+    /// The key profiles are saved under: the script's path inside the Scripts folder ("Army/ArmyLR.cs"), so scripts
+    /// with the same file name in different folders keep separate profiles; the full path for a script outside it.
+    /// </summary>
+    public static string ScriptKey(string scriptPath)
     {
-        Data data = Read();
-        return data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles) ? profiles.ToList() : new();
+        if (string.IsNullOrWhiteSpace(scriptPath))
+            return string.Empty;
+
+        string fullPath = Path.GetFullPath(scriptPath);
+        string relative = Path.GetRelativePath(Path.GetFullPath(ClientFileSources.SkuaScriptsDIR), fullPath);
+        bool insideScripts = !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar);
+        return (insideScripts ? relative : fullPath).Replace('\\', '/');
     }
+
+    // Profiles and selections saved before keys held the folder used the file name alone. Such an entry belongs to
+    // a script with that file name until the script has an entry under its own key.
+    private static string LegacyKey(string scriptKey) => Path.GetFileName(scriptKey);
+
+    private static List<Profile>? FindProfiles(Data data, string scriptKey) =>
+        data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles)
+        || data.Scripts.TryGetValue(LegacyKey(scriptKey), out profiles) ? profiles : null;
+
+    public static List<Profile> GetProfiles(string scriptKey) =>
+        FindProfiles(Read(), scriptKey)?.ToList() ?? new();
 
     public static Profile? Create(string scriptKey, string name)
     {
@@ -139,8 +161,7 @@ public static class ScriptOptionProfiles
     {
         Update(data =>
         {
-            if (data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles))
-                profiles.RemoveAll(p => p.Storage == storage);
+            FindProfiles(data, scriptKey)?.RemoveAll(p => p.Storage == storage);
             foreach (string key in data.Selections.Where(kv => kv.Value == storage).Select(kv => kv.Key).ToList())
                 data.Selections.Remove(key);
         });
@@ -158,10 +179,11 @@ public static class ScriptOptionProfiles
     public static string? GetSelection(string username, string scriptKey)
     {
         Data data = Read();
-        if (!data.Selections.TryGetValue(SelectionKey(username, scriptKey), out string? storage))
+        if (!data.Selections.TryGetValue(SelectionKey(username, scriptKey), out string? storage)
+            && !data.Selections.TryGetValue(SelectionKey(username, LegacyKey(scriptKey)), out storage))
             return null;
         // A deleted profile falls back to Default.
-        return data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles) && profiles.Any(p => p.Storage == storage) ? storage : null;
+        return FindProfiles(data, scriptKey)?.Any(p => p.Storage == storage) == true ? storage : null;
     }
 
     public static void SetSelection(string username, string scriptKey, string? storage)
@@ -169,6 +191,9 @@ public static class ScriptOptionProfiles
         Update(data =>
         {
             string key = SelectionKey(username, scriptKey);
+            string legacyKey = SelectionKey(username, LegacyKey(scriptKey));
+            if (legacyKey != key)
+                data.Selections.Remove(legacyKey);
             if (string.IsNullOrEmpty(storage))
                 data.Selections.Remove(key);
             else
@@ -182,9 +207,16 @@ public static class ScriptOptionProfiles
         name.Equals(DefaultProfileName, StringComparison.OrdinalIgnoreCase)
         || profiles.Any(p => p.Storage != exceptStorage && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
+    // A legacy entry (file name only) moves to the script's own key the first time the script's profiles change.
     private static List<Profile> GetOrAdd(Data data, string scriptKey)
     {
-        if (!data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles))
+        if (data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles))
+            return profiles;
+
+        string legacyKey = LegacyKey(scriptKey);
+        if (legacyKey != scriptKey && data.Scripts.Remove(legacyKey, out profiles))
+            data.Scripts[scriptKey] = profiles;
+        else
             data.Scripts[scriptKey] = profiles = new();
         return profiles;
     }
@@ -197,10 +229,7 @@ public static class ScriptOptionProfiles
     {
         try
         {
-            if (!File.Exists(FilePath))
-                return new();
-            using FileStream stream = OpenWithRetry(FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Deserialize(stream);
+            return ReadFile();
         }
         catch
         {
@@ -208,14 +237,36 @@ public static class ScriptOptionProfiles
         }
     }
 
+    // Reads the profiles file; a missing or unparsable file reads as empty. FileShare.Delete lets a writer replace
+    // the file while it is being read.
+    private static Data ReadFile()
+    {
+        if (!File.Exists(FilePath))
+            return new();
+        using FileStream stream = WithRetry(() => new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
+        return Deserialize(stream);
+    }
+
+    // Writes the whole file to a temporary file first and then swaps it in, so a failure part way never leaves the
+    // profiles file truncated or half written.
     private static void Update(Action<Data> change)
     {
         Directory.CreateDirectory(ClientFileSources.SkuaOptionsDIR);
-        using FileStream stream = OpenWithRetry(FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        Data data = stream.Length > 0 ? Deserialize(stream) : new();
+        using FileStream lockStream = WithRetry(() => new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+
+        Data data = ReadFile();
         change(data);
-        stream.SetLength(0);
-        JsonSerializer.Serialize(stream, data, JsonOptions);
+
+        using (FileStream temp = new(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(temp, data, JsonOptions);
+            temp.Flush(flushToDisk: true);
+        }
+        WithRetry(() =>
+        {
+            File.Move(TempPath, FilePath, overwrite: true);
+            return true;
+        });
     }
 
     private static Data Deserialize(Stream stream)
@@ -236,15 +287,16 @@ public static class ScriptOptionProfiles
         }
     }
 
-    private static FileStream OpenWithRetry(FileMode mode, FileAccess access, FileShare share)
+    // Another client may hold the file for a moment (reading, or swapping in its own change).
+    private static T WithRetry<T>(Func<T> action)
     {
         for (int attempt = 0; ; attempt++)
         {
             try
             {
-                return new FileStream(FilePath, mode, access, share);
+                return action();
             }
-            catch (IOException) when (attempt < 40)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 40)
             {
                 Thread.Sleep(50);
             }

@@ -162,6 +162,8 @@ public sealed class SkuaStartupHandler : IDisposable
                     try
                     {
                         var scriptLoader = Ioc.Default.GetRequiredService<ScriptLoaderViewModel>();
+                        // Silent options apply to this launched start only, not to scripts the user starts later.
+                        bool previousSilentConfig = scriptLoader.ScriptManager.SilentConfig;
                         if (!string.IsNullOrWhiteSpace(_options.ScriptOptionsStorage))
                         {
                             scriptLoader.ScriptManager.OverrideStorage = _options.ScriptOptionsStorage;
@@ -169,16 +171,22 @@ public sealed class SkuaStartupHandler : IDisposable
                         }
                         else if (_options.ScriptOptionsProfile is not null)
                         {
-                            // The Manager picked the options profile: make it this account's remembered profile for
-                            // the script, which the Script Loader then selects and uses when it starts the script.
-                            string username = !string.IsNullOrWhiteSpace(_bot.Player.Username) ? _bot.Player.Username : _options.Username ?? string.Empty;
-                            if (!string.IsNullOrWhiteSpace(username))
-                                ScriptOptionProfiles.SetSelection(username, ScriptOptionProfiles.ScriptKey(_options.Script), ScriptOptionProfiles.StorageFor(_options.ScriptOptionsProfile));
+                            // The Manager picked the options profile: this start uses it, and the Script Loader
+                            // remembers it as the account's profile for the script.
+                            scriptLoader.UseProfileForNextStart(ScriptOptionProfiles.StorageFor(_options.ScriptOptionsProfile));
                             if (_options.SilentConfig)
                                 scriptLoader.ScriptManager.SilentConfig = true;
                         }
-                        scriptLoader.LoadScript(_options.Script);
-                        await scriptLoader.StartScriptAsync(_options.Script);
+                        try
+                        {
+                            scriptLoader.LoadScript(_options.Script);
+                            // Returns once the start has passed its options step
+                            await scriptLoader.StartScriptAsync(_options.Script);
+                        }
+                        finally
+                        {
+                            scriptLoader.ScriptManager.SilentConfig = previousSilentConfig;
+                        }
                     }
                     catch { }
                 });
