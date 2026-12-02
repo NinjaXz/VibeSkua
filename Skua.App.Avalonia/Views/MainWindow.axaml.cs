@@ -104,7 +104,6 @@ public partial class MainWindow : Window
     private const int WM_SKUA_OPEN_BANK = 0x0400 + 460;
     private const int WM_SKUA_CHANGE_SERVER = 0x0400 + 465;
     private const int WM_SKUA_CHILD_OPTION = 0x0400 + 466;
-    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
     // Set while applying an option the host sent, so it isn't echoed back (host and tabs would ping-pong).
     private bool _applyingHostOption;
 
@@ -718,15 +717,6 @@ public partial class MainWindow : Window
             });
             return IntPtr.Zero;
         }
-        else if (uMsg == WM_SKUA_SAVE_LOGS)
-        {
-            // wParam: this tab's 1-based position in the host window; lParam: the host's PID, which names the
-            // request file holding the target folder (one file per host window, so windows don't collide).
-            int position = wParam.ToInt32();
-            int hostPid = lParam.ToInt32();
-            Task.Run(() => SaveScriptLogForHost(position, hostPid));
-            return IntPtr.Zero;
-        }
         else if (uMsg == WM_SKUA_JUMP_MAP)
         {
             Task.Run(() => 
@@ -1153,34 +1143,6 @@ public partial class MainWindow : Window
         }
         
         return DefSubclassProc(hWnd, uMsg, wParam, lParam);
-    }
-
-    // Writes this client's Script log as "<Script>-P<position>.txt" into the folder the host window asked for. The
-    // account name is left out on purpose so the exported logs can be shared.
-    private static void SaveScriptLogForHost(int position, int hostPid)
-    {
-        try
-        {
-            string requestFile = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport", $"{hostPid}.req");
-            if (!File.Exists(requestFile))
-                return;
-
-            string folder = File.ReadAllText(requestFile).Trim();
-            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-                return;
-
-            string loadedScript = Ioc.Default.GetRequiredService<IScriptManager>().LoadedScript;
-            string scriptName = string.IsNullOrWhiteSpace(loadedScript) ? "NoScript" : Path.GetFileNameWithoutExtension(loadedScript);
-            foreach (char invalid in Path.GetInvalidFileNameChars())
-                scriptName = scriptName.Replace(invalid, '_');
-
-            List<string> logs = Ioc.Default.GetRequiredService<ILogService>().GetLogs(Skua.Core.Models.LogType.Script);
-            File.WriteAllLines(Path.Combine(folder, $"{scriptName}-P{position}.txt"), logs);
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine($"Army Control log export failed: {ex.GetType().Name}: {ex.Message}");
-        }
     }
 
     // Avalonia's Position setter reads the new monitor's DPI into the window without raising ScalingChanged, so

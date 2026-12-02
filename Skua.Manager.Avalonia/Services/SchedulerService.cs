@@ -399,10 +399,9 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
                 acc,
                 playlistPath: null,
                 scriptPath: step.ScriptPath,
-                optionsStorage: StepStorage(step),
+                optionsStorage: step.Storage,
                 server: server,
-                exitOnFinish: exitOnFinish,
-                optionsProfile: step.OptionsProfile);
+                exitOnFinish: exitOnFinish);
 
             if (proc == null)
                 throw new InvalidOperationException($"Failed to launch client process for account '{acc.Username}'.");
@@ -541,7 +540,7 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
                     token.ThrowIfCancellationRequested();
                     await HandleConcurrencyPolicyAsync(jobVm, acc.Username, token);
 
-                    Process? p = LaunchClientProcess(acc, null, step.ScriptPath, StepStorage(step), server, exitOnStop, step.OptionsProfile);
+                    Process? p = LaunchClientProcess(acc, null, step.ScriptPath, step.Storage, server, exitOnStop);
                     if (p != null)
                         stepProcs.Add(p);
 
@@ -635,7 +634,7 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
                     token.ThrowIfCancellationRequested();
                     await HandleConcurrencyPolicyAsync(jobVm, acc.Username, token);
 
-                    Process? p = LaunchClientProcess(acc, null, step.ScriptPath, StepStorage(step), server, exitOnStop, step.OptionsProfile);
+                    Process? p = LaunchClientProcess(acc, null, step.ScriptPath, step.Storage, server, exitOnStop);
                     if (p != null)
                         stepProcs.Add(p);
 
@@ -806,8 +805,7 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
         {
             Id = s.Id,
             Name = !string.IsNullOrWhiteSpace(s.Name) ? s.Name : Path.GetFileNameWithoutExtension(s.ScriptPath),
-            Path = s.ScriptPath,
-            OptionsProfile = s.OptionsProfile
+            Path = s.ScriptPath
         }).ToList();
 
         string json = JsonSerializer.Serialize(playlistItems, new JsonSerializerOptions { WriteIndented = true });
@@ -836,16 +834,12 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
                 Id = item.Id,
                 Name = !string.IsNullOrWhiteSpace(item.Name) ? item.Name : Path.GetFileNameWithoutExtension(item.Path),
                 ScriptPath = item.Path,
-                Storage = $"Queue_{Path.GetFileNameWithoutExtension(item.Path)}_{item.Id}",
-                OptionsProfile = item.OptionsProfile
+                Storage = $"Queue_{Path.GetFileNameWithoutExtension(item.Path)}_{item.Id}"
             }).ToList();
         }
 
         return new List<ScheduleScriptStep>();
     }
-
-    // A step with a chosen options profile launches with that profile instead of its own options storage.
-    private static string? StepStorage(ScheduleScriptStep step) => step.OptionsProfile is null ? step.Storage : null;
 
     private Process? LaunchClientProcess(
         IAccountItemViewModel acc,
@@ -853,8 +847,7 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
         string? scriptPath,
         string? optionsStorage,
         string? server,
-        bool exitOnFinish,
-        string? optionsProfile = null)
+        bool exitOnFinish)
     {
         try
         {
@@ -892,12 +885,6 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
                 {
                     psi.ArgumentList.Add("--script-options-storage");
                     psi.ArgumentList.Add(optionsStorage);
-                }
-                else if (!string.IsNullOrWhiteSpace(optionsProfile))
-                {
-                    psi.ArgumentList.Add(Skua.Shared.Avalonia.Services.ScriptOptionProfiles.LaunchArgument);
-                    psi.ArgumentList.Add(optionsProfile);
-                    psi.ArgumentList.Add("--silent-config");
                 }
             }
             else if (!string.IsNullOrWhiteSpace(playlistPath))

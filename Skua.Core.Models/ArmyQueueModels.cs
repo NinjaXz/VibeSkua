@@ -28,10 +28,6 @@ public class ArmyQueueStep
     [JsonPropertyName("StepScriptPath")]
     public string? StepScriptPath { get; set; }
 
-    /// <summary>Options profile for the squad script: null = squad's own options, "default" or a profile's storage.</summary>
-    [JsonPropertyName("OptionsProfile")]
-    public string? OptionsProfile { get; set; }
-
     [JsonPropertyName("Accounts")]
     public List<ArmyQueueAccount> Accounts { get; set; } = new();
 }
@@ -46,8 +42,4 @@ public class ArmyQueueAccount
 
     [JsonPropertyName("ScriptPath")]
     public string? ScriptPath { get; set; }
-
-    /// <summary>Options profile for the member's own script: null = member's own options, "default" or a profile's storage.</summary>
-    [JsonPropertyName("OptionsProfile")]
-    public string? OptionsProfile { get; set; }
 }

@@ -340,17 +340,7 @@ public partial class ScriptPlayer : IScriptPlayer
     [ObjectBinding("world.myAvatar.dataLeaf.sta")]
     private PlayerStats? _stats;
 
-    public InventoryItem? CurrentClass
-    {
-        get
-        {
-            if (!Playing)
-                return null;
-            // Game4000 can leave the class's equipped flag stale; correct it from what the server equipped first
-            Inventory.SyncClassEquip();
-            return Inventory.Items?.Find(i => i is { Equipped: true, Category: ItemCategory.Class });
-        }
-    }
+    public InventoryItem? CurrentClass => Playing ? Inventory.Items?.Find(i => i is { Equipped: true, Category: ItemCategory.Class }) : null;
 
     public void Rest(bool full = false)
     {

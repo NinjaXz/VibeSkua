@@ -92,7 +92,6 @@ public class Externalizer {
         this.addCallback("isFavoriteItem", Inventory.isFavoriteItem);
         this.addCallback("inventoryPool", Inventory.inventoryPool);
         this.addCallback("inventoryHasSpaceFor", Inventory.inventoryHasSpaceFor);
-        this.addCallback("syncClassEquip", Inventory.syncClassEquip);
 
         // Shop
         this.addCallback("buyItemByName", Shop.buyItemByName);

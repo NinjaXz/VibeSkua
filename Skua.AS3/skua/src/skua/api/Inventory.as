@@ -38,57 +38,6 @@ public class Inventory {
         return Boolean(store.has(itemID)).toString();
     }
 
-    // Game4000 can leave bEquip on the class slot stale: its equipItem handler updates objData.eqp (the model) but
-    // skips the inventory flag in some states. eqp.ar and strClassName come straight from the server's equipItem and
-    // updateClass packets, so they are the truth; this copies them onto the class items' bEquip.
-    // Only the class slot: other slots can keep an eqp entry after an unequip that does not unload the model.
-    // Returns whether any flag changed.
-    public static function syncClassEquip():String {
-        try {
-            var avatar:* = Main.instance.game.world.myAvatar;
-            if (avatar == null || avatar.items == null || avatar.objData == null) {
-                return "false";
-            }
-            var target:Object = null;
-            var item:Object;
-            var eqp:* = avatar.objData.eqp;
-            if (eqp != null && eqp.ar != null && eqp.ar.ItemID != null) {
-                for each (item in avatar.items) {
-                    if (item != null && item.sES == "ar" && int(item.ItemID) == int(eqp.ar.ItemID)) {
-                        target = item;
-                        break;
-                    }
-                }
-            }
-            if (target == null && avatar.objData.strClassName != null) {
-                var className:String = String(avatar.objData.strClassName).toLowerCase();
-                for each (item in avatar.items) {
-                    if (item != null && item.sES == "ar" && String(item.sName).toLowerCase() == className) {
-                        target = item;
-                        break;
-                    }
-                }
-            }
-            if (target == null) {
-                return "false";
-            }
-            var changed:Boolean = false;
-            for each (item in avatar.items) {
-                if (item == null || item.sES != "ar") {
-                    continue;
-                }
-                var wanted:int = item == target ? 1 : 0;
-                if (int(item.bEquip) != wanted) {
-                    item.bEquip = wanted;
-                    changed = true;
-                }
-            }
-            return changed.toString();
-        } catch (e:Error) {
-        }
-        return "false";
-    }
-
     public static function inventoryPool(itemJson:String):String {
         var cat:* = categories();
         return cat == null ? "bag" : cat.poolOf(JSON.parse(itemJson));

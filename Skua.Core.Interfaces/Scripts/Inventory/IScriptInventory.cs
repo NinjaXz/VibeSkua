@@ -30,13 +30,6 @@ public interface IScriptInventory : ICanEquip
     /// <summary>Checks the current character's local favorite mark.</summary>
     bool IsFavorited(int itemId);
 
-    /// <summary>
-    /// Copies the class the server equipped (the game's equipment data) onto the inventory's equipped flags.
-    /// The Game4000 client can leave a class's flag stale after an equip that the server accepted.
-    /// </summary>
-    /// <returns><see langword="true"/> if any flag was corrected.</returns>
-    bool SyncClassEquip();
-
     /// <summary>Checks whether the specified inventory item is favorited.</summary>
     bool IsFavorited(InventoryItem item) => IsFavorited(item.ID);
 

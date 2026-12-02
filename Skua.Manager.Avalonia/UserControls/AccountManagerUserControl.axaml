@@ -6,7 +6,6 @@
              xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
              xmlns:sharedControls="clr-namespace:Skua.Shared.Avalonia.Controls.Buttons;assembly=Skua.Shared.Avalonia"
              xmlns:sharedSettings="clr-namespace:Skua.Shared.Avalonia.Controls.Settings;assembly=Skua.Shared.Avalonia"
-             xmlns:sharedOptions="clr-namespace:Skua.Shared.Avalonia.Controls.Options;assembly=Skua.Shared.Avalonia"
              x:Class="Skua.Manager.Avalonia.UserControls.AccountManagerUserControl"
              d:DesignWidth="800"
              d:DesignHeight="600"
@@ -404,7 +403,7 @@
                 CornerRadius="8"
                 Padding="8,6"
                 Margin="0,0,0,2">
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                 <!-- Script Path Box & Action Buttons -->
                 <DockPanel Grid.Column="0" Height="34">
                     <Button Height="34"
@@ -450,28 +449,8 @@
                           IsChecked="{Binding StartWithScript}"
                           ToolTip.Tip="After launching and logging in to the accounts, starts the specified script" />
 
-                <!-- Options Profile (used by every account launched with the script) -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                            IsVisible="{Binding HasScriptPath}">
-                    <sharedOptions:ScriptOptionProfileComboBox DataContext="{Binding ScriptProfile}" Width="140" Height="34" />
-                    <Button Height="34" Width="30" Padding="0" HorizontalContentAlignment="Center" Classes="skua-button"
-                            Command="{Binding NewScriptProfileCommand}" ToolTip.Tip="New options profile (copy of the selected one)">
-                        <materialIcons:MaterialIcon Kind="Plus" Width="15" Height="15" />
-                    </Button>
-                    <Button Height="34" Width="30" Padding="0" HorizontalContentAlignment="Center" Classes="skua-button"
-                            Command="{Binding RenameScriptProfileCommand}" IsEnabled="{Binding ScriptProfile.IsNamedProfile}"
-                            ToolTip.Tip="Rename options profile">
-                        <materialIcons:MaterialIcon Kind="PencilOutline" Width="15" Height="15" />
-                    </Button>
-                    <Button Height="34" Width="30" Padding="0" HorizontalContentAlignment="Center" Classes="skua-button"
-                            Command="{Binding DeleteScriptProfileCommand}" IsEnabled="{Binding ScriptProfile.IsNamedProfile}"
-                            ToolTip.Tip="Delete options profile">
-                        <materialIcons:MaterialIcon Kind="TrashCanOutline" Width="15" Height="15" />
-                    </Button>
-                </StackPanel>
-
                 <!-- Edit Script Options Button -->
-                <Button Grid.Column="3"
+                <Button Grid.Column="2"
                         Height="34"
                         VerticalAlignment="Center"
                         Classes="skua-button"
@@ -485,7 +464,7 @@
                 </Button>
 
                 <!-- Save Setup Button -->
-                <Button Grid.Column="4"
+                <Button Grid.Column="3"
                         Height="34"
                         VerticalAlignment="Center"
                         Classes="skua-button"

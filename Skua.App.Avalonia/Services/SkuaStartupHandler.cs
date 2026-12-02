@@ -2,7 +2,6 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Messaging;
 using Skua.App.Avalonia.ViewModels;
-using Skua.Shared.Avalonia.Services;
 using Skua.Shared.Avalonia.ViewModels;
 using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
@@ -167,16 +166,6 @@ public sealed class SkuaStartupHandler : IDisposable
                             scriptLoader.ScriptManager.OverrideStorage = _options.ScriptOptionsStorage;
                             scriptLoader.ScriptManager.SilentConfig = true;
                         }
-                        else if (_options.ScriptOptionsProfile is not null)
-                        {
-                            // The Manager picked the options profile: make it this account's remembered profile for
-                            // the script, which the Script Loader then selects and uses when it starts the script.
-                            string username = !string.IsNullOrWhiteSpace(_bot.Player.Username) ? _bot.Player.Username : _options.Username ?? string.Empty;
-                            if (!string.IsNullOrWhiteSpace(username))
-                                ScriptOptionProfiles.SetSelection(username, ScriptOptionProfiles.ScriptKey(_options.Script), ScriptOptionProfiles.StorageFor(_options.ScriptOptionsProfile));
-                            if (_options.SilentConfig)
-                                scriptLoader.ScriptManager.SilentConfig = true;
-                        }
                         scriptLoader.LoadScript(_options.Script);
                         await scriptLoader.StartScriptAsync(_options.Script);
                     }
@@ -219,8 +208,6 @@ public sealed class SkuaStartupHandler : IDisposable
         public string? Script { get; private set; }
         public string? RunPlaylist { get; private set; }
         public string? ScriptOptionsStorage { get; private set; }
-        public string? ScriptOptionsProfile { get; private set; }
-        public bool SilentConfig { get; private set; }
         public string? LoadScript { get; private set; }
         public string? UseTheme { get; private set; }
         public string? GitHubToken { get; private set; }
@@ -268,12 +255,6 @@ public sealed class SkuaStartupHandler : IDisposable
                         break;
                     case "--script-options-storage":
                         options.ScriptOptionsStorage = NextValue();
-                        break;
-                    case ScriptOptionProfiles.LaunchArgument:
-                        options.ScriptOptionsProfile = NextValue();
-                        break;
-                    case "--silent-config":
-                        options.SilentConfig = true;
                         break;
                     case "--load-script":
                         options.LoadScript = NextValue();

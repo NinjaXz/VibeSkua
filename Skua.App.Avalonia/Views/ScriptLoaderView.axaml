@@ -124,45 +124,20 @@
                 </StackPanel>
             </Button>
             
-            <!-- Options profile + Edit Script Options (Span 2) -->
-            <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Spacing="6">
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6"
-                      IsEnabled="{Binding ToggleScriptEnabled}">
-                    <TextBlock Grid.Column="0" Text="Profile" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"
-                               Foreground="{DynamicResource SkuaMutedTextBrush}" />
-                    <ComboBox Grid.Column="1" Height="30" HorizontalAlignment="Stretch" FontSize="11"
-                              ItemsSource="{Binding ScriptProfiles}"
-                              SelectedItem="{Binding SelectedScriptProfile, Mode=TwoWay}"
-                              DisplayMemberBinding="{Binding Name}"
-                              ToolTip.Tip="Options profile used when editing options and starting this script" />
-                    <Button Grid.Column="2" Classes="skua-button small" Width="26" Padding="0" HorizontalContentAlignment="Center"
-                            ToolTip.Tip="New profile (copy of the selected one)" Command="{Binding NewScriptProfileCommand}">
-                        <materialIcons:MaterialIcon Kind="Plus" Width="14" Height="14" />
-                    </Button>
-                    <Button Grid.Column="3" Classes="skua-button small" Width="26" Padding="0" HorizontalContentAlignment="Center"
-                            ToolTip.Tip="Rename profile" Command="{Binding RenameScriptProfileCommand}"
-                            IsEnabled="{Binding CanChangeScriptProfile}">
-                        <materialIcons:MaterialIcon Kind="PencilOutline" Width="14" Height="14" />
-                    </Button>
-                    <Button Grid.Column="4" Classes="skua-button small skua-danger-soft" Width="26" Padding="0" HorizontalContentAlignment="Center"
-                            ToolTip.Tip="Delete profile" Command="{Binding DeleteScriptProfileCommand}"
-                            IsEnabled="{Binding CanChangeScriptProfile}">
-                        <materialIcons:MaterialIcon Kind="TrashCanOutline" Width="14" Height="14" />
-                    </Button>
-                </Grid>
-                <Button Classes="skua-button"
-                        Height="32"
-                        Padding="8,0"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Center"
-                        Command="{Binding EditScriptConfigCommand}"
-                        IsEnabled="{Binding ToggleScriptEnabled}">
-                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                        <materialIcons:MaterialIcon Kind="Cog" Width="15" Height="15" />
-                        <TextBlock Text="Edit Script Options" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
+            <!-- Edit Script Options (Span 2) -->
+            <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                    Classes="skua-button"
+                    Height="32"
+                    Padding="8,0"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Command="{Binding EditScriptConfigCommand}"
+                    IsEnabled="{Binding ToggleScriptEnabled}">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                    <materialIcons:MaterialIcon Kind="Cog" Width="15" Height="15" />
+                    <TextBlock Text="Edit Script Options" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
             
             <!-- Start / Stop Script Button -->
             <Button Grid.Row="3" Grid.Column="0"

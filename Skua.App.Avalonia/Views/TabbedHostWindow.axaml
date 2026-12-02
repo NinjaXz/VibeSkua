@@ -424,13 +424,6 @@
                                     </MenuItem.Icon>
                                 </MenuItem>
                                 <Separator />
-                                <MenuItem x:Name="MenuSaveAllLogs" Header="Save All Logs..." Click="MenuItem_SaveAllLogs_Click"
-                                          ToolTip.Tip="Save the Script log of every client in this window to a folder.">
-                                    <MenuItem.Icon>
-                                        <materialIcons:MaterialIcon Kind="ContentSaveAllOutline" Width="14" Height="14" />
-                                    </MenuItem.Icon>
-                                </MenuItem>
-                                <Separator />
                                 <MenuItem x:Name="MiscOptionsMenu" Header="Misc Options">
                                     <MenuItem.Icon>
                                         <materialIcons:MaterialIcon Kind="TuneVariant" Width="14" Height="14" />
