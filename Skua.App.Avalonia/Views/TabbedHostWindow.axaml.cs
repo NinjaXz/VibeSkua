@@ -1181,7 +1181,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
-            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name }).ToList();
+            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name, OptionsProfile = x.OptionsProfile }).ToList();
             System.IO.File.WriteAllText(tempFile, System.Text.Json.JsonSerializer.Serialize(data));
 
             foreach (var info in _tabs.Values)
@@ -3278,6 +3278,123 @@ public partial class TabbedHostWindow : Window
         }
     }
 
+    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
+
+    // Asks every client of this window (not other host windows) to write its Script log to one new folder. Each tab
+    // is numbered by its position in this window's tab strip, which names its file ("<Script>-P<n>.txt").
+    private async void MenuItem_SaveAllLogs_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+
+        List<(IntPtr Hwnd, int Position)> targets = new();
+        int position = 0;
+        foreach (TabItem tab in InstancesTabControl.Items.OfType<TabItem>())
+        {
+            if (!_tabs.TryGetValue(tab, out TabInfo? info))
+                continue;
+            position++;
+            if (info.ChildHwnd != IntPtr.Zero && info.Process is { HasExited: false })
+                targets.Add((info.ChildHwnd, position));
+        }
+
+        if (targets.Count == 0)
+        {
+            dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+            return;
+        }
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
+        {
+            Title = "Choose where to save the logs",
+            AllowMultiple = false
+        });
+        var pickedFolder = folders.FirstOrDefault();
+        if (pickedFolder is null)
+            return;
+        string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
+        if (string.IsNullOrWhiteSpace(baseFolder))
+            return;
+
+        if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
+        string? requestFile = null;
+        try
+        {
+            string exportFolder = CreateUniqueExportFolder(baseFolder);
+
+            // Each export has its own request file, named by a token the clients receive, so exports started at the
+            // same time (several host windows, in one process or several) never read each other's folder.
+            string requestDir = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport");
+            Directory.CreateDirectory(requestDir);
+            int token;
+            while (true)
+            {
+                token = Random.Shared.Next(1, int.MaxValue);
+                string candidate = Path.Combine(requestDir, $"{token}.req");
+                try
+                {
+                    await using FileStream stream = new(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                    await using StreamWriter writer = new(stream);
+                    await writer.WriteAsync(exportFolder);
+                    requestFile = candidate;
+                    break;
+                }
+                catch (IOException) when (File.Exists(candidate))
+                {
+                    // Token already in use by another export: draw again
+                }
+            }
+
+            foreach ((IntPtr hwnd, int pos) in targets)
+                PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(pos), new IntPtr(token));
+
+            // Clients write in the background; wait until every one has written its file, or give up after 10 s.
+            int saved = 0;
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                await Task.Delay(200);
+                saved = targets.Count(t => Directory.EnumerateFiles(exportFolder, $"*-P{t.Position}.txt").Any());
+                if (saved == targets.Count)
+                    break;
+            }
+
+            string message = saved == targets.Count
+                ? $"Saved the Script logs of {saved} client(s) to:\r\n{exportFolder}"
+                : $"Saved {saved} of {targets.Count} Script logs to:\r\n{exportFolder}\r\n\r\nSome clients did not answer in time.";
+            DialogResult result = dialogService.ShowMessageBox(message, "Save All Logs", "Open Folder", "OK");
+            if (result.Text == "Open Folder")
+                Process.Start(new ProcessStartInfo { FileName = exportFolder, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            dialogService.ShowMessageBox($"Could not save the logs:\r\n{ex.Message}", "Save All Logs");
+        }
+        finally
+        {
+            if (requestFile is not null)
+            {
+                try
+                {
+                    File.Delete(requestFile);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Harmless: a later export uses another token, so a leftover request file is never read again
+                    Trace.WriteLine($"Save All Logs: could not delete the request file {requestFile}: {ex.Message}");
+                }
+            }
+            if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
+        }
+    }
+
+    // "Logs_<date time>_<guid>". The GUID makes the name unique by itself: an exists-then-create check is not atomic,
+    // and CreateDirectory succeeds on an existing folder, so two exports could otherwise end up sharing one.
+    private static string CreateUniqueExportFolder(string baseFolder)
+    {
+        string folder = Path.Combine(baseFolder, $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
     private void UpdateGridViewBorderColor()
     {
         if (_isGridViewEnabled)
@@ -4609,6 +4726,13 @@ public partial class TabbedHostWindow : Window
         });
     }
 
+    // A queued script's options profile: null = its own queue options, "default" or a profile's storage.
+    private static string? ReadOptionsProfile(System.Text.Json.JsonElement item) =>
+        (item.TryGetProperty("OptionsProfile", out var prop) || item.TryGetProperty("optionsProfile", out prop))
+        && prop.ValueKind == System.Text.Json.JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
     public void BroadcastArmyScheduler(string playlistJson)
     {
         try
@@ -4625,6 +4749,7 @@ public partial class TabbedHostWindow : Window
                         {
                             string sPath = string.Empty;
                             string sName = string.Empty;
+                            string? sProfile = null;
                             if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                             {
                                 sPath = el.GetString() ?? string.Empty;
@@ -4635,6 +4760,7 @@ public partial class TabbedHostWindow : Window
                                     sPath = pProp.GetString() ?? string.Empty;
                                 if (el.TryGetProperty("Name", out var nProp) || el.TryGetProperty("name", out nProp))
                                     sName = nProp.GetString() ?? string.Empty;
+                                sProfile = ReadOptionsProfile(el);
                             }
 
                             if (!string.IsNullOrWhiteSpace(sPath))
@@ -4645,7 +4771,8 @@ public partial class TabbedHostWindow : Window
                                 {
                                     Path = sPath,
                                     Name = sName,
-                                    Id = Guid.NewGuid()
+                                    Id = Guid.NewGuid(),
+                                    OptionsProfile = sProfile
                                 });
                             }
                         }

@@ -170,12 +170,13 @@ public class ScriptWait : IScriptWait
 
     public bool ForItemEquip(int id, int timeout = 10)
     {
-        return ForTrue(() => !Player.Playing || (Inventory.TryGetItem(id, out InventoryItem? i) && i!.Equipped), OverrideTimeout ? ItemActionTimeout : timeout);
+        // IsEquipped corrects a stale class flag (Game4000) before answering
+        return ForTrue(() => !Player.Playing || Inventory.IsEquipped(id), OverrideTimeout ? ItemActionTimeout : timeout);
     }
 
     public bool ForItemEquip(string name, int timeout = 10)
     {
-        return ForTrue(() => !Player.Playing || !Inventory.TryGetItem(name, out InventoryItem? i) || i!.Equipped, OverrideTimeout ? ItemActionTimeout : timeout);
+        return ForTrue(() => !Player.Playing || !Inventory.Contains(name) || Inventory.IsEquipped(name), OverrideTimeout ? ItemActionTimeout : timeout);
     }
 
     public bool ForBankToInventory(string name, int timeout = 14)

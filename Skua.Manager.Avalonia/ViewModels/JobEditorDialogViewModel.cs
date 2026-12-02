@@ -12,6 +12,8 @@ using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
+using Skua.Shared.Avalonia.Services;
+using Skua.Shared.Avalonia.ViewModels;
 
 namespace Skua.Manager.Avalonia.ViewModels;
 
@@ -57,6 +59,17 @@ public partial class ScheduleScriptStepViewModel : ObservableObject
     private string _scriptPath = string.Empty;
 
     public string Storage => $"Queue_{Path.GetFileNameWithoutExtension(ScriptPath)}_{Id}";
+
+    /// <summary>Options this step uses: its own (null), the script's Default, or a named profile.</summary>
+    public ScriptOptionProfilePickerViewModel OptionsProfile { get; } = new("Step options");
+
+    public string? OptionsProfileValue
+    {
+        get => OptionsProfile.Value;
+        init => OptionsProfile.Select(value);
+    }
+
+    partial void OnScriptPathChanged(string value) => OptionsProfile.SetScript(value);
 }
 
 public partial class JobEditorDialogViewModel : ObservableObject
@@ -154,6 +167,7 @@ public partial class JobEditorDialogViewModel : ObservableObject
             {
                 Id = s.Id != Guid.Empty ? s.Id : Guid.NewGuid(),
                 ScriptPath = s.ScriptPath,
+                OptionsProfileValue = s.OptionsProfile,
                 Name = !string.IsNullOrWhiteSpace(s.Name) ? s.Name : Path.GetFileNameWithoutExtension(s.ScriptPath)
             }));
 
@@ -456,6 +470,12 @@ public partial class JobEditorDialogViewModel : ObservableObject
             return;
         }
 
+        if (step.OptionsProfileValue is not null)
+        {
+            await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, step.ScriptPath, step.OptionsProfileValue);
+            return;
+        }
+
         try
         {
             object? compiled = await Task.Run(() => _scriptManager.Compile(File.ReadAllText(step.ScriptPath)));
@@ -713,7 +733,8 @@ public partial class JobEditorDialogViewModel : ObservableObject
             Id = s.Id,
             ScriptPath = s.ScriptPath,
             Name = s.Name,
-            Storage = s.Storage
+            Storage = s.Storage,
+            OptionsProfile = s.OptionsProfileValue
         }).ToList();
 
         // Policy & Post-Run

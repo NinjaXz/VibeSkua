@@ -98,13 +98,21 @@ public class LogService : ObservableRecipient, ILogService, IDisposable
 
     public List<string> GetLogs(LogType logType)
     {
-        return logType switch
+        // Copy under the same lock the writers use: a log written or cleared during the copy would break it.
+        switch (logType)
         {
-            LogType.Debug => new List<string>(_debugLogs),
-            LogType.Script => new List<string>(_scriptLogs),
-            LogType.Flash => new List<string>(_flashLogs),
-            _ => new()
-        };
+            case LogType.Debug:
+                lock (_debugLock)
+                    return new List<string>(_debugLogs);
+            case LogType.Script:
+                lock (_scriptLock)
+                    return new List<string>(_scriptLogs);
+            case LogType.Flash:
+                lock (_flashLock)
+                    return new List<string>(_flashLogs);
+            default:
+                return new();
+        }
     }
 
     private bool _disposed = false;
