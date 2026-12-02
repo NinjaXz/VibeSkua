@@ -3386,18 +3386,13 @@ public partial class TabbedHostWindow : Window
         }
     }
 
-    // "Logs_<date time>", with "_2", "_3"... when that folder already exists, so two exports never share a folder.
+    // "Logs_<date time>_<guid>". The GUID makes the name unique by itself: an exists-then-create check is not atomic,
+    // and CreateDirectory succeeds on an existing folder, so two exports could otherwise end up sharing one.
     private static string CreateUniqueExportFolder(string baseFolder)
     {
-        string name = $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
-        for (int n = 1; ; n++)
-        {
-            string folder = Path.Combine(baseFolder, n == 1 ? name : $"{name}_{n}");
-            if (Directory.Exists(folder) || File.Exists(folder))
-                continue;
-            Directory.CreateDirectory(folder);
-            return folder;
-        }
+        string folder = Path.Combine(baseFolder, $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        return folder;
     }
 
     private void UpdateGridViewBorderColor()

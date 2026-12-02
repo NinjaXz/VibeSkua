@@ -1,6 +1,7 @@
 using Skua.Core.Interfaces;
 using Skua.Core.Models;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -92,7 +93,7 @@ public static class ScriptOptionProfiles
     private sealed class Data
     {
         // Key: the script key (see ScriptKey, e.g. "Army/ArmyLR.cs"). Files saved before keys held the folder use
-        // the bare file name (see LegacyKey).
+        // the bare file name (see LegacyKeyFor).
         public Dictionary<string, List<Profile>> Scripts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
         // Key: "<hashed account>|<script key>"; value: the chosen profile's storage.
@@ -114,13 +115,50 @@ public static class ScriptOptionProfiles
         return (insideScripts ? relative : fullPath).Replace('\\', '/');
     }
 
-    // Profiles and selections saved before keys held the folder used the file name alone. Such an entry belongs to
-    // a script with that file name until the script has an entry under its own key.
-    private static string LegacyKey(string scriptKey) => Path.GetFileName(scriptKey);
+    // File name -> key of the only script under the Scripts folder with that file name, or null when several
+    // scripts share it. Walked once per file name per process; a failed walk is not cached.
+    private static readonly ConcurrentDictionary<string, string?> LegacyOwners = new(StringComparer.OrdinalIgnoreCase);
 
-    private static List<Profile>? FindProfiles(Data data, string scriptKey) =>
-        data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles)
-        || data.Scripts.TryGetValue(LegacyKey(scriptKey), out profiles) ? profiles : null;
+    // Profiles and selections saved before keys held the folder used the file name alone ("Farm.cs"). Such an entry
+    // has exactly one owner: the only script with that file name under the Scripts folder. Returns the legacy key
+    // when this script is that owner, otherwise null; with several "Farm.cs" none of them claims it, so the entry
+    // is never shared. (A script at the root of the Scripts folder has the legacy key as its own key.)
+    private static string? LegacyKeyFor(string scriptKey)
+    {
+        string fileName = Path.GetFileName(scriptKey);
+        if (fileName.Length == 0 || fileName == scriptKey)
+            return null;
+        string? owner = LegacyOwners.TryGetValue(fileName, out string? cached) ? cached : FindLegacyOwner(fileName);
+        return string.Equals(owner, scriptKey, StringComparison.OrdinalIgnoreCase) ? fileName : null;
+    }
+
+    private static string? FindLegacyOwner(string fileName)
+    {
+        try
+        {
+            if (!Directory.Exists(ClientFileSources.SkuaScriptsDIR))
+                return null;
+            string[] matches = Directory.EnumerateFiles(ClientFileSources.SkuaScriptsDIR, fileName, SearchOption.AllDirectories)
+                .Where(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase))
+                .Take(2)
+                .ToArray();
+            string? owner = matches.Length == 1 ? ScriptKey(matches[0]) : null;
+            LegacyOwners[fileName] = owner;
+            return owner;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.WriteLine($"[ScriptOptionProfiles] Could not look for scripts named {fileName}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static List<Profile>? FindProfiles(Data data, string scriptKey)
+    {
+        if (data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles))
+            return profiles;
+        return LegacyKeyFor(scriptKey) is { } legacyKey && data.Scripts.TryGetValue(legacyKey, out profiles) ? profiles : null;
+    }
 
     public static List<Profile> GetProfiles(string scriptKey) =>
         FindProfiles(Read(), scriptKey)?.ToList() ?? new();
@@ -185,7 +223,7 @@ public static class ScriptOptionProfiles
     {
         Data data = Read();
         if (!data.Selections.TryGetValue(SelectionKey(username, scriptKey), out string? storage)
-            && !data.Selections.TryGetValue(SelectionKey(username, LegacyKey(scriptKey)), out storage))
+            && !(LegacyKeyFor(scriptKey) is { } legacyKey && data.Selections.TryGetValue(SelectionKey(username, legacyKey), out storage)))
             return null;
         // A deleted profile falls back to Default.
         return FindProfiles(data, scriptKey)?.Any(p => p.Storage == storage) == true ? storage : null;
@@ -196,9 +234,9 @@ public static class ScriptOptionProfiles
         Update(data =>
         {
             string key = SelectionKey(username, scriptKey);
-            string legacyKey = SelectionKey(username, LegacyKey(scriptKey));
-            if (legacyKey != key)
-                data.Selections.Remove(legacyKey);
+            // This script owns the legacy selection: it moves to the script's own key
+            if (LegacyKeyFor(scriptKey) is { } legacyKey)
+                data.Selections.Remove(SelectionKey(username, legacyKey));
             if (string.IsNullOrEmpty(storage))
                 data.Selections.Remove(key);
             else
@@ -212,14 +250,14 @@ public static class ScriptOptionProfiles
         name.Equals(DefaultProfileName, StringComparison.OrdinalIgnoreCase)
         || profiles.Any(p => p.Storage != exceptStorage && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    // A legacy entry (file name only) moves to the script's own key the first time the script's profiles change.
+    // A legacy entry (file name only) moves to its owner's key (see LegacyKeyFor) the first time that script's
+    // profiles change; after that no other script can reach it.
     private static List<Profile> GetOrAdd(Data data, string scriptKey)
     {
         if (data.Scripts.TryGetValue(scriptKey, out List<Profile>? profiles))
             return profiles;
 
-        string legacyKey = LegacyKey(scriptKey);
-        if (legacyKey != scriptKey && data.Scripts.Remove(legacyKey, out profiles))
+        if (LegacyKeyFor(scriptKey) is { } legacyKey && data.Scripts.Remove(legacyKey, out profiles))
             data.Scripts[scriptKey] = profiles;
         else
             data.Scripts[scriptKey] = profiles = new();
