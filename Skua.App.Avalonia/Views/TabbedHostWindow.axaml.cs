@@ -3372,7 +3372,15 @@ public partial class TabbedHostWindow : Window
         {
             if (requestFile is not null)
             {
-                try { File.Delete(requestFile); } catch { }
+                try
+                {
+                    File.Delete(requestFile);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Harmless: a later export uses another token, so a leftover request file is never read again
+                    Trace.WriteLine($"Save All Logs: could not delete the request file {requestFile}: {ex.Message}");
+                }
             }
             if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
         }

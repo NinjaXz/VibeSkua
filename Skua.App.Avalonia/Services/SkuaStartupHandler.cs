@@ -188,7 +188,14 @@ public sealed class SkuaStartupHandler : IDisposable
                             scriptLoader.ScriptManager.SilentConfig = previousSilentConfig;
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        // Shown in the Script log too: the Manager launched this client to run the script, and
+                        // nothing else tells the user why it did not start.
+                        string message = $"Failed to start startup script {Path.GetFileName(_options.Script)}: {ex.Message}";
+                        System.Diagnostics.Trace.WriteLine(message);
+                        Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Startup] {message}");
+                    }
                 });
             }
             else if (!string.IsNullOrWhiteSpace(_options.LoadScript))

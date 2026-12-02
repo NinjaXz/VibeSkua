@@ -2,6 +2,7 @@ using Skua.Core.Interfaces;
 using Skua.Core.Models;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -166,13 +167,17 @@ public static class ScriptOptionProfiles
                 data.Selections.Remove(key);
         });
 
+        string optionsFile = OptionsFile(storage);
         try
         {
-            string optionsFile = OptionsFile(storage);
             if (File.Exists(optionsFile))
                 File.Delete(optionsFile);
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The profile is already gone from the list; its unused options file is only left behind.
+            Trace.WriteLine($"[ScriptOptionProfiles] Could not delete the options file {optionsFile}: {ex.Message}");
+        }
     }
 
     /// <summary>The storage of the profile the account last chose for the script, or null for Default.</summary>
@@ -225,26 +230,31 @@ public static class ScriptOptionProfiles
     private static string SelectionKey(string username, string scriptKey) =>
         $"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(username.Trim().ToUpperInvariant())))[..16]}|{scriptKey}";
 
+    // For display: a file that can't be read shows no profiles (Default only) rather than failing the caller.
     private static Data Read()
     {
         try
         {
-            return ReadFile();
+            return ReadFile(out _);
         }
-        catch
+        catch (Exception ex)
         {
+            Trace.WriteLine($"[ScriptOptionProfiles] Could not read {FilePath}: {ex.Message}");
             return new();
         }
     }
 
-    // Reads the profiles file; a missing or unparsable file reads as empty. FileShare.Delete lets a writer replace
-    // the file while it is being read.
-    private static Data ReadFile()
+    // Reads the profiles file; a missing file reads as empty, and so does an unparsable one (unparsable = true).
+    // FileShare.Delete lets a writer replace the file while it is being read.
+    private static Data ReadFile(out bool unparsable)
     {
+        unparsable = false;
         if (!File.Exists(FilePath))
             return new();
         using FileStream stream = WithRetry(() => new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
-        return Deserialize(stream);
+        Data? data = Deserialize(stream);
+        unparsable = data is null;
+        return data ?? new();
     }
 
     // Writes the whole file to a temporary file first and then swaps it in, so a failure part way never leaves the
@@ -254,7 +264,14 @@ public static class ScriptOptionProfiles
         Directory.CreateDirectory(ClientFileSources.SkuaOptionsDIR);
         using FileStream lockStream = WithRetry(() => new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
 
-        Data data = ReadFile();
+        Data data = ReadFile(out bool unparsable);
+        if (unparsable)
+        {
+            // This change starts a new file; keep the old one so its profiles can still be recovered by hand.
+            string backup = $"{FilePath}.unreadable-{DateTime.Now:yyyyMMdd-HHmmss}";
+            File.Copy(FilePath, backup, overwrite: true);
+            Trace.WriteLine($"[ScriptOptionProfiles] {FilePath} could not be parsed; kept a copy at {backup}.");
+        }
         change(data);
 
         using (FileStream temp = new(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -269,7 +286,8 @@ public static class ScriptOptionProfiles
         });
     }
 
-    private static Data Deserialize(Stream stream)
+    // Null when the stream is not valid profiles JSON.
+    private static Data? Deserialize(Stream stream)
     {
         try
         {
@@ -281,9 +299,10 @@ public static class ScriptOptionProfiles
             data.Selections = new(data.Selections ?? new(), StringComparer.OrdinalIgnoreCase);
             return data;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return new();
+            Trace.WriteLine($"[ScriptOptionProfiles] {FilePath} is not valid JSON: {ex.Message}");
+            return null;
         }
     }
 
