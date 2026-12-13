@@ -40,11 +40,29 @@ public interface IScriptManager : IScriptStatus, INotifyPropertyChanged
     bool SilentConfig { get; set; }
 
     /// <summary>
+    /// The options storage the last run was started with (null for the script's own options). Unlike
+    /// <see cref="OverrideStorage"/>, it stays set after the start and after the run ends.
+    /// </summary>
+    string? RunOverrideStorage { get; }
+
+    /// <summary>
     /// Asynchronously starts the script and returns any exception that occurs during execution.
     /// </summary>
     /// <returns>A task that represents the asynchronous operation. The task result contains an exception if the script fails;
     /// otherwise, null if the script completes successfully.</returns>
     Task<Exception?> StartScript();
+
+    /// <summary>
+    /// Starts the loaded script with <see cref="OverrideStorage"/> when set, otherwise with the options profile the
+    /// account last chose for it. For starts that don't go through the Script Loader (e.g. remote control).
+    /// </summary>
+    Task<Exception?> StartScriptWithAccountOptions();
+
+    /// <summary>
+    /// Starts the loaded script again with the options its last run used, e.g. after a re-login. If another script has
+    /// been loaded since, uses the options profile the account last chose for that one.
+    /// </summary>
+    Task<Exception?> StartScriptWithLastOptions();
 
     /// <summary>
     /// Compiles the specified source code and returns the resulting object representation.
