@@ -87,6 +87,59 @@ public class ScriptStartTests : IAsyncLifetime
         Assert.Contains(_client.Log.GetLogs(LogType.Script), l => l.Contains("no longer exists"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restart_with_a_profile_that_cannot_be_checked_uses_Default(bool locked)
+    {
+        string alice = Remember("alice", _farm, "Alice's");
+        _client.LoggedInAs = "alice";
+        Manager.SetLoadedScript(_farm);
+        Assert.Equal(alice, await RunAsync(Manager.StartScriptWithAccountOptions));
+        string saved = File.ReadAllText(TestEnvironment.ProfilesFile);
+
+        if (!locked)
+            File.WriteAllText(TestEnvironment.ProfilesFile, "{ broken");
+        using (locked ? new FileStream(TestEnvironment.ProfilesFile, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            Assert.Equal("Farm_Own", await RunAsync(Manager.StartScriptWithLastOptions));
+        Assert.Contains(_client.Log.GetLogs(LogType.Script), l => l.Contains("could not be checked"));
+
+        // The saved profile and the account's choice are still there
+        Assert.Equal(locked ? saved : "{ broken", File.ReadAllText(TestEnvironment.ProfilesFile));
+        File.WriteAllText(TestEnvironment.ProfilesFile, saved);
+        Assert.Equal(alice, await RunAsync(Manager.StartScriptWithAccountOptions));
+        Assert.Equal("Alice's", TestClient.Who);
+    }
+
+    [Fact]
+    public async Task Restart_keeps_a_queues_own_options_when_the_profiles_cannot_be_read()
+    {
+        Manager.SetLoadedScript(_farm);
+        Manager.OverrideStorage = "Queue_x";
+        Assert.Equal("Queue_x", await RunAsync(Manager.StartScript));
+        Manager.OverrideStorage = null;
+        File.WriteAllText(TestEnvironment.ProfilesFile, "{ broken");
+        Assert.Equal("Queue_x", await RunAsync(Manager.StartScriptWithLastOptions));
+    }
+
+    [Fact]
+    public async Task An_automatic_restart_of_a_running_script_drops_its_deleted_profile()
+    {
+        string slow = TestEnvironment.WriteScript("A/Slow.cs", UntilReleased);
+        string alice = Remember("alice", slow, "Alice's");
+        _client.LoggedInAs = "alice";
+        Manager.SetLoadedScript(slow);
+        Assert.Null(await Manager.StartScriptWithAccountOptions());
+        Assert.Equal(alice, Manager.RunOverrideStorage);
+
+        ScriptOptionProfiles.Delete(ScriptOptionProfiles.ScriptKey(slow), alice);
+        await Manager.RestartScriptAsync();
+        Assert.True(Manager.ScriptRunning);
+        Assert.Null(Manager.RunOverrideStorage);
+        AppDomain.CurrentDomain.SetData("test.release", true);
+        Assert.Equal("Slow_Own", await _client.StorageOfRunAsync());
+    }
+
     [Fact]
     public async Task Loading_another_script_drops_the_override()
     {
@@ -249,6 +302,40 @@ public class ScriptStartTests : IAsyncLifetime
         await UiThread.Run(() => loader.UseProfileForNextStart(_farm, alice));
         await UiThread.RunAsync(() => loader.StartScriptAsync(_other));
         Assert.Equal(other, await _client.StorageOfRunAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Loader_keeps_the_remembered_choice_when_the_profiles_cannot_be_read(bool pickedByHand)
+    {
+        string alice = Remember("alice", _farm, "Alice's");
+        ScriptLoaderViewModel loader = await NewLoader();
+        _client.LoggedInAs = "alice";
+        await UiThread.Run(() =>
+        {
+            loader.LoadScript(_farm);
+            if (pickedByHand)
+            {
+                loader.SelectedScriptProfile = loader.ScriptProfiles[0];
+                loader.SelectedScriptProfile = loader.ScriptProfiles.Single(p => p.Storage == alice);
+            }
+            else
+            {
+                // What the startup handler passes on for a launch profile it could not check
+                loader.UseProfileForNextStart(_farm, null, remember: false);
+            }
+        });
+        string saved = File.ReadAllText(TestEnvironment.ProfilesFile);
+        File.WriteAllText(TestEnvironment.ProfilesFile, "{ broken");
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal("Farm_Own", await _client.StorageOfRunAsync());
+        Assert.Equal("{ broken", File.ReadAllText(TestEnvironment.ProfilesFile));
+
+        File.WriteAllText(TestEnvironment.ProfilesFile, saved);
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(alice, await _client.StorageOfRunAsync());
+        Assert.Equal(alice, ScriptOptionProfiles.GetSelection("alice", ScriptOptionProfiles.ScriptKey(_farm)));
     }
 
     [Fact]

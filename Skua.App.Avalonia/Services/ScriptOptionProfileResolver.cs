@@ -47,10 +47,14 @@ public class ScriptOptionProfileResolver : IScriptOptionProfileResolver
             : ScriptOptionProfiles.GetSelection(username, ScriptOptionProfiles.ScriptKey(scriptPath));
     }
 
-    public bool IsDeleted(string scriptPath, string storage) =>
-        ScriptOptionProfiles.IsProfileStorage(storage)
-        && ScriptOptionProfiles.TryGetProfiles(ScriptOptionProfiles.ScriptKey(scriptPath), out List<ScriptOptionProfiles.Profile> profiles)
-        && !profiles.Any(p => p.Storage.Equals(storage, StringComparison.OrdinalIgnoreCase));
+    public bool? CanUse(string scriptPath, string storage)
+    {
+        if (!ScriptOptionProfiles.IsProfileStorage(storage))
+            return true;
+        if (!ScriptOptionProfiles.TryGetProfiles(ScriptOptionProfiles.ScriptKey(scriptPath), out List<ScriptOptionProfiles.Profile> profiles))
+            return null;
+        return profiles.Any(p => p.Storage.Equals(storage, StringComparison.OrdinalIgnoreCase));
+    }
 
     public string GetName(string scriptPath, string storage) =>
         ScriptOptionProfiles.GetProfiles(ScriptOptionProfiles.ScriptKey(scriptPath)).FirstOrDefault(p => p.Storage == storage)?.Name ?? storage;

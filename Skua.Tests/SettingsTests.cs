@@ -10,8 +10,7 @@ public class SettingsTests
 
     public SettingsTests()
     {
-        foreach (string file in Directory.GetFiles(ClientFileSources.SkuaDIR, "Skua.settings.json*"))
-            File.Delete(file);
+        TestEnvironment.DeleteFiles(ClientFileSources.SkuaDIR, "Skua.settings.json*");
     }
 
     private static UnifiedSettingsService Open(AppRole role = AppRole.Manager)

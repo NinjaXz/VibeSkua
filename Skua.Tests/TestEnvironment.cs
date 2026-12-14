@@ -21,27 +21,49 @@ namespace Skua.Tests;
 
 internal static class TestEnvironment
 {
-    // Runs before anything reads ClientFileSources, so no test ever sees the user's own data folder.
+    /// <summary>Everything the tests write or delete is inside this folder.</summary>
+    public static string Root { get; } = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "VibeSkuaTests"));
+
+    /// <summary>
+    /// Set only by <see cref="ChildProcess"/>: the data folder of the test process that started this one. Separate
+    /// from <see cref="ClientFileSources.DataDirVariable"/>, which the user may have set to a real data folder.
+    /// </summary>
+    public const string ParentDataDirVariable = "VIBESKUA_TESTS_PARENT_DATA_DIR";
+
+    // Runs before anything reads ClientFileSources, so no test ever sees the user's own data folder. An existing
+    // VIBESKUA_DATA_DIR is always replaced.
     [ModuleInitializer]
     internal static void UseOwnDataFolder()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ClientFileSources.DataDirVariable)))
-            Environment.SetEnvironmentVariable(ClientFileSources.DataDirVariable, Path.Combine(Path.GetTempPath(), "VibeSkuaTests", Guid.NewGuid().ToString("N")));
+        string dataDir = Environment.GetEnvironmentVariable(ParentDataDirVariable) is { Length: > 0 } parent
+            ? Path.GetFullPath(parent)
+            : Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        RequireInsideRoot(dataDir);
+        Environment.SetEnvironmentVariable(ClientFileSources.DataDirVariable, dataDir);
 
-        string real = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeSkua");
-        if (string.Equals(ClientFileSources.SkuaDIR, real, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The tests must not run on the user's data folder.");
+        if (!string.Equals(ClientFileSources.SkuaDIR, dataDir, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"The tests must run on {dataDir}, not on {ClientFileSources.SkuaDIR}.");
         Directory.CreateDirectory(ClientFileSources.SkuaScriptsDIR);
         Directory.CreateDirectory(ClientFileSources.SkuaOptionsDIR);
     }
 
     public static string ProfilesFile => Path.Combine(ClientFileSources.SkuaOptionsDIR, "script_option_profiles.json");
 
-    public static void ResetProfiles()
+    public static void RequireInsideRoot(string path)
     {
-        foreach (string file in Directory.GetFiles(ClientFileSources.SkuaOptionsDIR))
+        if (!Path.GetFullPath(path).StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"{path} is outside the tests' own folder {Root}.");
+    }
+
+    /// <summary>Deletes the matching files directly in a folder of the tests; throws for any other folder.</summary>
+    public static void DeleteFiles(string folder, string pattern = "*")
+    {
+        RequireInsideRoot(folder);
+        foreach (string file in Directory.GetFiles(folder, pattern))
             File.Delete(file);
     }
+
+    public static void ResetProfiles() => DeleteFiles(ClientFileSources.SkuaOptionsDIR);
 
     /// <summary>A script with one option ("who") that reports the storage and value it runs with.</summary>
     public static string WriteScript(string relativePath, string? body = null)

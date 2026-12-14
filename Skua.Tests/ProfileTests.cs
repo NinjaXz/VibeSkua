@@ -82,7 +82,7 @@ public class ProfileTests : IAsyncLifetime
     }
 
     [Fact]
-    public void A_locked_profiles_file_keeps_an_existing_profile_and_the_saved_choice()
+    public void A_locked_profiles_file_resolves_to_Default_but_keeps_the_saved_choice()
     {
         string script = TestEnvironment.WriteScript("A/Farm.cs"), other = TestEnvironment.WriteScript("A/Other.cs");
         string profile = Create(script, "One");
@@ -92,11 +92,87 @@ public class ProfileTests : IAsyncLifetime
 
         using (new FileStream(TestEnvironment.ProfilesFile, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.Equal(profile, ScriptOptionProfiles.Resolve(script, profile));
+            Assert.Null(ScriptOptionProfiles.Resolve(script, profile, out string? problem));
+            Assert.Contains("could not be checked", problem);
             Assert.Null(ScriptOptionProfiles.Resolve(other, profile));
             picker.Refresh();
             Assert.Equal(profile, picker.Value);
         }
+        Assert.Equal(profile, ScriptOptionProfiles.Resolve(script, profile));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_unreadable_profiles_file_never_gives_a_script_anothers_options(bool locked)
+    {
+        string a = TestEnvironment.WriteScript("A/Farm.cs"), b = TestEnvironment.WriteScript("B/Farm.cs");
+        string profile = Create(a, "One");
+        SaveOptions(profile, "one");
+        string saved = File.ReadAllText(TestEnvironment.ProfilesFile);
+
+        if (!locked)
+            File.WriteAllText(TestEnvironment.ProfilesFile, "{ broken");
+        using (locked ? new FileStream(TestEnvironment.ProfilesFile, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        {
+            foreach (string script in new[] { a, b })
+            {
+                Assert.Null(ScriptOptionProfiles.Resolve(script, profile, out string? problem));
+                Assert.Contains("could not be checked", problem);
+            }
+        }
+
+        // Failing to read it changed neither the list nor the profile's options
+        Assert.Equal(locked ? saved : "{ broken", File.ReadAllText(TestEnvironment.ProfilesFile));
+        Assert.True(File.Exists(ScriptOptionProfiles.OptionsFile(profile)));
+        File.WriteAllText(TestEnvironment.ProfilesFile, saved);
+        Assert.Equal(profile, ScriptOptionProfiles.Resolve(a, profile));
+        Assert.Null(ScriptOptionProfiles.Resolve(b, profile));
+    }
+
+    private static void SaveLegacyProfile(string fileName, string storage) =>
+        File.WriteAllText(TestEnvironment.ProfilesFile, JsonSerializer.Serialize(new
+        {
+            Scripts = new Dictionary<string, object> { [fileName] = new[] { new { Name = "Legacy", Storage = storage } } },
+        }));
+
+    [Fact]
+    public void Scripts_with_the_same_file_name_keep_separate_profiles_and_none_claims_a_legacy_one()
+    {
+        string a = TestEnvironment.WriteScript("TwinsA/Twin.cs"), b = TestEnvironment.WriteScript("TwinsB/Twin.cs");
+        string keyA = ScriptOptionProfiles.ScriptKey(a), keyB = ScriptOptionProfiles.ScriptKey(b);
+        SaveLegacyProfile("Twin.cs", "Profile_Twin_legacy");
+
+        Assert.Empty(ScriptOptionProfiles.GetProfiles(keyA));
+        Assert.Empty(ScriptOptionProfiles.GetProfiles(keyB));
+        string one = Create(a, "One"), two = Create(b, "One");
+        Assert.Equal(one, Assert.Single(ScriptOptionProfiles.GetProfiles(keyA)).Storage);
+        Assert.Equal(two, Assert.Single(ScriptOptionProfiles.GetProfiles(keyB)).Storage);
+
+        ScriptOptionProfiles.Delete(keyA, "Profile_Twin_legacy");
+        ScriptOptionProfiles.Delete(keyA, one);
+        Assert.Empty(ScriptOptionProfiles.GetProfiles(keyA));
+        Assert.Equal(two, Assert.Single(ScriptOptionProfiles.GetProfiles(keyB)).Storage);
+        Assert.Contains("Profile_Twin_legacy", File.ReadAllText(TestEnvironment.ProfilesFile));
+
+        // "Several scripts" is remembered: looking again would now find a single owner.
+        File.Delete(b);
+        ScriptOptionProfiles.Delete(keyB, two);
+        File.WriteAllText(TestEnvironment.ProfilesFile, File.ReadAllText(TestEnvironment.ProfilesFile).Replace("TwinsA/Twin.cs", "Gone.cs"));
+        Assert.Empty(ScriptOptionProfiles.GetProfiles(keyA));
+    }
+
+    [Fact]
+    public void The_only_script_with_a_file_name_takes_over_its_legacy_profile()
+    {
+        string script = TestEnvironment.WriteScript("Single/OnlyOne.cs");
+        string key = ScriptOptionProfiles.ScriptKey(script);
+        SaveLegacyProfile("OnlyOne.cs", "Profile_OnlyOne_legacy");
+
+        Assert.Equal("Profile_OnlyOne_legacy", ScriptOptionProfiles.Resolve(script, "Profile_OnlyOne_legacy"));
+        Create(script, "New");
+        Assert.Equal(["Legacy", "New"], ScriptOptionProfiles.GetProfiles(key).Select(p => p.Name));
+        Assert.Empty(ScriptOptionProfiles.GetProfiles("OnlyOne.cs"));
     }
 
     [Fact]

@@ -18,8 +18,9 @@ public interface IScriptOptionProfileResolver
     string GetName(string scriptPath, string storage);
 
     /// <summary>
-    /// True when the storage is an options profile that no longer exists for the script. False for storages that
-    /// aren't profiles (a queue's own options) and when the profiles can't be read.
+    /// Whether the script may be started with this storage: true for one of its options profiles and for storages that
+    /// aren't profiles (a queue's own options), false for a profile that no longer exists for the script, null when the
+    /// profiles can't be read, so nothing says whose it is.
     /// </summary>
-    bool IsDeleted(string scriptPath, string storage);
+    bool? CanUse(string scriptPath, string storage);
 }

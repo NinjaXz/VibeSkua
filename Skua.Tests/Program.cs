@@ -62,6 +62,11 @@ public static class Program
                 Console.Write(settings.Get<string>(args[1]));
                 return 0;
             }
+            case "data-dir":
+            {
+                Console.Write(ClientFileSources.SkuaDIR);
+                return 0;
+            }
         }
         return 1;
     }
@@ -77,12 +82,17 @@ public static class Program
 
 internal static class ChildProcess
 {
-    public static Process Start(params string[] args)
+    /// <summary>Starts a process that shares this one's data folder.</summary>
+    public static Process Start(params string[] args) =>
+        Start(args, (TestEnvironment.ParentDataDirVariable, ClientFileSources.SkuaDIR));
+
+    public static Process Start(string[] args, params (string Name, string? Value)[] environment)
     {
         ProcessStartInfo info = new(Path.Combine(AppContext.BaseDirectory, "Skua.Tests.exe")) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
         foreach (string arg in args)
             info.ArgumentList.Add(arg);
-        info.Environment[ClientFileSources.DataDirVariable] = ClientFileSources.SkuaDIR;
+        foreach ((string name, string? value) in environment)
+            info.Environment[name] = value;
         return Process.Start(info)!;
     }
 
@@ -90,7 +100,7 @@ internal static class ChildProcess
     {
         string start = Path.Combine(ClientFileSources.SkuaDIR, "start");
         File.Delete(start);
-        List<Process> processes = children.Select(Start).ToList();
+        List<Process> processes = children.Select(child => Start(child)).ToList();
         await Task.Delay(1500);
         File.WriteAllText(start, string.Empty);
         foreach (Process process in processes)

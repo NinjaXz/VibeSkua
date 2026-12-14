@@ -243,7 +243,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         bool sameRun = last is not null
             && string.Equals(last.ScriptPath, scriptPath, StringComparison.OrdinalIgnoreCase)
             && (last.Account is null || account is null || string.Equals(last.Account, account, StringComparison.OrdinalIgnoreCase));
-        string? storage = sameRun ? ExistingStorage(scriptPath, last!.Storage) : OverrideStorage ?? AccountStorage(scriptPath);
+        string? storage = sameRun ? UsableStorage(scriptPath, last!.Storage) : OverrideStorage ?? AccountStorage(scriptPath);
         RunOptions run = new(scriptPath, account ?? (sameRun ? last!.Account : null), storage);
         LogOptionsForStart(run);
         // Restarts happen on their own (re-login, watchdog): an options window would wait for someone who isn't there.
@@ -256,12 +256,15 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
     private static string? AccountStorage(string scriptPath) => ProfileResolver?.GetStorage(scriptPath);
 
-    // A profile deleted since the last run falls back to the script's Default options.
-    private string? ExistingStorage(string scriptPath, string? storage)
+    // A profile deleted since the last run, or that can't be checked now, falls back to the script's Default options.
+    private string? UsableStorage(string scriptPath, string? storage)
     {
-        if (storage is null || ProfileResolver?.IsDeleted(scriptPath, storage) != true)
+        if (storage is null || ProfileResolver is not { } resolver)
             return storage;
-        _logger.ScriptLog($"[Options] The options profile of the last run ({storage}) no longer exists.");
+        bool? usable = resolver.CanUse(scriptPath, storage);
+        if (usable == true)
+            return storage;
+        _logger.ScriptLog($"[Options] The options profile of the last run ({storage}) {(usable is null ? "could not be checked" : "no longer exists")}.");
         return null;
     }
 

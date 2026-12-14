@@ -44,7 +44,8 @@ public static class ScriptOptionProfiles
     /// The options storage a profile value stands for when used with <paramref name="scriptPath"/>: null for Default
     /// (the script's own options file), otherwise the storage of a profile that exists and belongs to that script.
     /// Any other value (a deleted profile, another script's, or anything else an imported playlist or queue may hold)
-    /// also gives null, with <paramref name="problem"/> saying why.
+    /// also gives null, with <paramref name="problem"/> saying why; so does every profile while the list can't be read,
+    /// because nothing else says which script a profile belongs to.
     /// </summary>
     public static string? Resolve(string scriptPath, string? value, out string? problem)
     {
@@ -57,19 +58,12 @@ public static class ScriptOptionProfiles
             return null;
         }
 
-        if (TryGetProfiles(ScriptKey(scriptPath), out List<Profile> profiles))
-        {
-            if (profiles.FirstOrDefault(p => p.Storage.Equals(value, StringComparison.OrdinalIgnoreCase)) is { } profile)
-                return profile.Storage;
-            problem = $"The options profile \"{value}\" does not exist for {Path.GetFileName(scriptPath)} (it may have been deleted); using the Default options.";
-            return null;
-        }
-
-        // The list can't be read right now, so it can't say whether the profile was deleted. The profile's own file
-        // still can: it names the script and is removed with the profile.
-        if (value.StartsWith(StoragePrefix(scriptPath), StringComparison.OrdinalIgnoreCase) && File.Exists(OptionsFile(value)))
-            return value;
-        problem = $"The options profile \"{value}\" could not be checked for {Path.GetFileName(scriptPath)}; using the Default options.";
+        bool listKnown = TryGetProfiles(ScriptKey(scriptPath), out List<Profile> profiles);
+        if (profiles.FirstOrDefault(p => p.Storage.Equals(value, StringComparison.OrdinalIgnoreCase)) is { } profile)
+            return profile.Storage;
+        problem = listKnown
+            ? $"The options profile \"{value}\" does not exist for {Path.GetFileName(scriptPath)} (it may have been deleted); using the Default options."
+            : $"The options profile \"{value}\" could not be checked for {Path.GetFileName(scriptPath)} (the profiles file can't be read); using the Default options.";
         return null;
     }
 
@@ -92,6 +86,7 @@ public static class ScriptOptionProfiles
         && storage.Trim('.', ' ').Length > 0
         && string.Equals(Path.GetDirectoryName(Path.GetFullPath(OptionsPath(storage))), Path.GetFullPath(ClientFileSources.SkuaOptionsDIR), StringComparison.OrdinalIgnoreCase);
 
+    // Only makes a new storage recognizable; scripts with the same file name share it, so it never says whose it is.
     private static string StoragePrefix(string script)
     {
         string baseName = Path.GetFileNameWithoutExtension(script);
@@ -204,9 +199,12 @@ public static class ScriptOptionProfiles
         return (insideScripts ? relative : fullPath).Replace('\\', '/');
     }
 
-    // File name -> key of the only script under the Scripts folder with that file name, or null when several
-    // scripts share it. Walked once per file name per process; a failed walk is not cached.
-    private static readonly ConcurrentDictionary<string, string?> LegacyOwners = new(StringComparer.OrdinalIgnoreCase);
+    // File name -> key of the only script under the Scripts folder with that file name, or NoLegacyOwner when none or
+    // several have it. Walked once per file name per process; a failed walk is not cached.
+    private static readonly ConcurrentDictionary<string, string> LegacyOwners = new(StringComparer.OrdinalIgnoreCase);
+
+    // Never a script's key.
+    private const string NoLegacyOwner = "";
 
     // Profiles and selections saved before keys held the folder used the file name alone ("Farm.cs"). Such an entry
     // has exactly one owner: the only script with that file name under the Scripts folder. Returns the legacy key
@@ -217,28 +215,28 @@ public static class ScriptOptionProfiles
         string fileName = Path.GetFileName(scriptKey);
         if (fileName.Length == 0 || fileName == scriptKey)
             return null;
-        string? owner = LegacyOwners.TryGetValue(fileName, out string? cached) ? cached : FindLegacyOwner(fileName);
+        string owner = LegacyOwners.TryGetValue(fileName, out string? cached) ? cached : FindLegacyOwner(fileName);
         return string.Equals(owner, scriptKey, StringComparison.OrdinalIgnoreCase) ? fileName : null;
     }
 
-    private static string? FindLegacyOwner(string fileName)
+    private static string FindLegacyOwner(string fileName)
     {
         try
         {
             if (!Directory.Exists(ClientFileSources.SkuaScriptsDIR))
-                return null;
+                return NoLegacyOwner;
             string[] matches = Directory.EnumerateFiles(ClientFileSources.SkuaScriptsDIR, fileName, SearchOption.AllDirectories)
                 .Where(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase))
                 .Take(2)
                 .ToArray();
-            string? owner = matches.Length == 1 ? ScriptKey(matches[0]) : null;
+            string owner = matches.Length == 1 ? ScriptKey(matches[0]) : NoLegacyOwner;
             LegacyOwners[fileName] = owner;
             return owner;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Trace.WriteLine($"[ScriptOptionProfiles] Could not look for scripts named {fileName}: {ex.Message}");
-            return null;
+            return NoLegacyOwner;
         }
     }
 

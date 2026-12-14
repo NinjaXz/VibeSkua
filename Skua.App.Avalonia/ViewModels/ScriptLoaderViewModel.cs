@@ -240,7 +240,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
 
         try
         {
-            await ConfigureProfileAsync(CheckedSelectedStorage());
+            await ConfigureProfileAsync(CheckedSelectedStorage(out _));
         }
         catch (Exception ex)
         {
@@ -347,9 +347,10 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         _launchProfile = null;
         if (launch is not null && string.Equals(launch.ScriptPath, ScriptManager.LoadedScript, StringComparison.OrdinalIgnoreCase))
         {
-            // Later starts of this script keep it too, as if it had been picked by hand.
+            // Later starts of this script keep it too, as if it had been picked by hand; but not the Default that
+            // stands in for a profile that could not be used, which would replace the account's remembered choice.
             RefreshScriptProfiles(launch.Storage);
-            _manualChoice = new(launch.ScriptPath, username);
+            _manualChoice = launch.Remember ? new(launch.ScriptPath, username) : null;
             if (username is not null && launch.Remember)
                 SaveSelection(username, launch.Storage);
             // Already checked by the launcher's caller, and used as given: the list may not show it when its file
@@ -363,9 +364,12 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             && (username is null || choice.Account is null || string.Equals(choice.Account, username, StringComparison.OrdinalIgnoreCase)))
         {
             _manualChoice = choice with { Account = choice.Account ?? username };
-            // Another client or the Manager may have deleted the chosen profile since it was picked.
-            string? storage = CheckedSelectedStorage();
-            if (username is not null)
+            // Another client or the Manager may have deleted the chosen profile since it was picked. The Default used
+            // instead is nobody's choice, so it isn't remembered (the profile may only be unreadable right now).
+            string? storage = CheckedSelectedStorage(out bool fellBack);
+            if (fellBack)
+                _manualChoice = null;
+            else if (username is not null)
                 SaveSelection(username, storage);
             return storage;
         }
@@ -373,7 +377,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         _manualChoice = null;
         // Logged out: the profile shown, if it is this script's
         if (username is null)
-            return CheckedSelectedStorage();
+            return CheckedSelectedStorage(out _);
         RefreshScriptProfiles(ScriptOptionProfiles.GetSelection(username, ScriptKey));
         return NullIfEmpty(SelectedScriptProfile?.Storage);
     }
@@ -404,11 +408,13 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             log.ScriptLog($"[Options] Profile \"{ProfileName(profileStorage)}\" has no saved options ({profileStorage}.cfg): the script's default values are used.");
     }
 
-    // The selected profile's storage, or null (Default, also selected then) when it has been deleted elsewhere.
-    private string? CheckedSelectedStorage()
+    // The selected profile's storage, or null (Default, also selected then) when it has been deleted elsewhere or
+    // can't be checked; fellBack tells that from Default being the choice.
+    private string? CheckedSelectedStorage(out bool fellBack)
     {
         string? storage = ScriptOptionProfiles.Resolve(ScriptManager.LoadedScript, NullIfEmpty(SelectedScriptProfile?.Storage), out string? problem);
-        if (problem is not null)
+        fellBack = problem is not null;
+        if (fellBack)
         {
             Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Options] {problem}");
             RefreshScriptProfiles(null);
@@ -447,7 +453,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             return;
 
         // What the options in use are now: the launcher's, if it set any, else the selected profile's.
-        string? sourceStorage = ScriptManager.OverrideStorage ?? CheckedSelectedStorage();
+        string? sourceStorage = ScriptManager.OverrideStorage ?? CheckedSelectedStorage(out _);
         ScriptOptionProfiles.Profile? created = ScriptOptionProfiles.Create(ScriptKey, name);
         if (created is null)
         {

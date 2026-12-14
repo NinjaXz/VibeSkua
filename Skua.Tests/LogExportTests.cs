@@ -5,10 +5,14 @@ namespace Skua.Tests;
 
 public sealed class LogExportTests : IDisposable
 {
-    private readonly string _base = Directory.CreateTempSubdirectory("VibeSkuaTests_").FullName;
+    private readonly string _base = Directory.CreateDirectory(Path.Combine(TestEnvironment.Root, $"Logs_{Guid.NewGuid():N}")).FullName;
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(20);
 
-    public void Dispose() => Directory.Delete(_base, recursive: true);
+    public void Dispose()
+    {
+        TestEnvironment.RequireInsideRoot(_base);
+        Directory.Delete(_base, recursive: true);
+    }
 
     private static ScriptLogExport.Target Client(int position, bool alive = true) => new(position, () => alive);
 
