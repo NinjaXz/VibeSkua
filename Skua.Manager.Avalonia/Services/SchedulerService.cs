@@ -845,7 +845,8 @@ public sealed class SchedulerService : ISchedulerService, IDisposable
     }
 
     // A step with a chosen options profile launches with that profile instead of its own options storage.
-    private static string? StepStorage(ScheduleScriptStep step) => step.OptionsProfile is null ? step.Storage : null;
+    private static string? StepStorage(ScheduleScriptStep step) =>
+        Skua.Shared.Avalonia.Services.ScriptOptionProfiles.IsOwnOptions(step.OptionsProfile) ? step.Storage : null;
 
     private Process? LaunchClientProcess(
         IAccountItemViewModel acc,

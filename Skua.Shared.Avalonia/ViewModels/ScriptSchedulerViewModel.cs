@@ -181,6 +181,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
             return;
         }
 
+        string? previousOverride = _manager.OverrideStorage;
         try
         {
             object compiled = await Task.Run(() => _manager.Compile(File.ReadAllText(item.Path))!);
@@ -197,7 +198,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
         }
         finally
         {
-            _manager.OverrideStorage = null;
+            _manager.OverrideStorage = previousOverride;
         }
     }
 
@@ -446,16 +447,27 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
             
             try
             {
-                _manager.OverrideStorage = nextScript.Storage;
                 _manager.SetLoadedScript(nextScript.Path);
-                _manager.SilentConfig = true;
-                Exception? startEx;
-                try { startEx = await _manager.StartScript(); }
-                finally { _manager.SilentConfig = false; }
+                string? storage = nextScript.Storage;
+                string? previousOverride = _manager.OverrideStorage;
+                bool previousSilentConfig = _manager.SilentConfig;
+                Task<Exception?> start;
+                try
+                {
+                    // StartScript reads both before its first await, so they apply to this start only.
+                    _manager.OverrideStorage = storage;
+                    _manager.SilentConfig = true;
+                    start = _manager.StartScript();
+                }
+                finally
+                {
+                    _manager.OverrideStorage = previousOverride;
+                    _manager.SilentConfig = previousSilentConfig;
+                }
+                Exception? startEx = await start;
 
                 if (startEx != null)
                 {
-                    _manager.OverrideStorage = null;
                     nextScript.Status = "Failed";
                     nextScript.Duration = GetFormattedDuration();
                     var actualStartEx = startEx is System.Reflection.TargetInvocationException && startEx.InnerException != null ? startEx.InnerException : startEx;
@@ -470,7 +482,6 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
             }
             catch (Exception ex)
             {
-                _manager.OverrideStorage = null;
                 nextScript.Status = "Crashed";
                 nextScript.Duration = GetFormattedDuration();
                 var actualEx = ex is System.Reflection.TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
@@ -495,8 +506,6 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
 
     private void OnScriptStopped()
     {
-        _manager.OverrideStorage = null;
-
         if (!IsRunningQueue || _queueCts?.IsCancellationRequested == true) return;
 
         if (CurrentIndex < ScriptQueue.Count)

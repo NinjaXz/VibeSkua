@@ -476,6 +476,7 @@ public partial class JobEditorDialogViewModel : ObservableObject
             return;
         }
 
+        string? previousOverride = _scriptManager.OverrideStorage;
         try
         {
             object? compiled = await Task.Run(() => _scriptManager.Compile(File.ReadAllText(step.ScriptPath)));
@@ -502,7 +503,7 @@ public partial class JobEditorDialogViewModel : ObservableObject
         }
         finally
         {
-            _scriptManager.OverrideStorage = null;
+            _scriptManager.OverrideStorage = previousOverride;
         }
     }
 

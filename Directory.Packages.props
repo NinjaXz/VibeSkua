@@ -18,5 +18,8 @@
     <PackageVersion Include="AnimatedImage.Avalonia" Version="2.1.4" />
     <PackageVersion Include="CoreHook" Version="1.0.4" />
     <PackageVersion Include="Velopack" Version="1.2.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 </Project>

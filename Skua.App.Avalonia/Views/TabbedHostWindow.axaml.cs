@@ -14,6 +14,7 @@ using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.AppStartup;
+using Skua.Core.Services;
 using Skua.Shared.Avalonia.ViewModels;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
@@ -3287,91 +3288,69 @@ public partial class TabbedHostWindow : Window
         var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
 
         // Clients and their tab positions; read again after the folder picker, since tabs can move while it is open.
-        List<(IntPtr Hwnd, int Position)> CollectTargets()
+        List<(IntPtr Hwnd, int Position, Process Process)> CollectTargets()
         {
-            List<(IntPtr Hwnd, int Position)> found = new();
+            List<(IntPtr Hwnd, int Position, Process Process)> found = new();
             int position = 0;
             foreach (TabItem tab in InstancesTabControl.Items.OfType<TabItem>())
             {
                 if (!_tabs.TryGetValue(tab, out TabInfo? info))
                     continue;
                 position++;
-                if (info.ChildHwnd != IntPtr.Zero && info.Process is { HasExited: false })
-                    found.Add((info.ChildHwnd, position));
+                if (info.ChildHwnd != IntPtr.Zero && info.Process is { } process && IsRunning(process))
+                    found.Add((info.ChildHwnd, position, process));
             }
             return found;
         }
 
-        if (CollectTargets().Count == 0)
-        {
-            dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
-            return;
-        }
-
-        var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
-        {
-            Title = "Choose where to save the logs",
-            AllowMultiple = false
-        });
-        var pickedFolder = folders.FirstOrDefault();
-        if (pickedFolder is null)
-            return;
-        string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
-        if (string.IsNullOrWhiteSpace(baseFolder))
-            return;
-
-        List<(IntPtr Hwnd, int Position)> targets = CollectTargets();
-        if (targets.Count == 0)
-        {
-            dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
-            return;
-        }
-
+        int? token = null;
         if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
-        string? requestFile = null;
         try
         {
-            string exportFolder = CreateUniqueExportFolder(baseFolder);
-
-            // Each export has its own request file, named by a token the clients receive, so exports started at the
-            // same time (several host windows, in one process or several) never read each other's folder.
-            string requestDir = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport");
-            Directory.CreateDirectory(requestDir);
-            int token;
-            while (true)
+            if (CollectTargets().Count == 0)
             {
-                token = Random.Shared.Next(1, int.MaxValue);
-                string candidate = Path.Combine(requestDir, $"{token}.req");
-                try
-                {
-                    await using FileStream stream = new(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                    await using StreamWriter writer = new(stream);
-                    await writer.WriteAsync(exportFolder);
-                    requestFile = candidate;
-                    break;
-                }
-                catch (IOException) when (File.Exists(candidate))
-                {
-                    // Token already in use by another export: draw again
-                }
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
             }
 
-            foreach ((IntPtr hwnd, int pos) in targets)
-                PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(pos), new IntPtr(token));
-
-            // Clients write in the background; wait until every one has written its file, or give up after 10 s.
-            int saved = 0;
-            for (int attempt = 0; attempt < 50; attempt++)
+            var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
             {
-                await Task.Delay(200);
-                saved = targets.Count(t => Directory.EnumerateFiles(exportFolder, $"*-P{t.Position}.txt").Any());
-                if (saved == targets.Count)
-                    break;
+                Title = "Choose where to save the logs",
+                AllowMultiple = false
+            });
+            var pickedFolder = folders.FirstOrDefault();
+            if (pickedFolder is null)
+                return;
+            string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
+            if (string.IsNullOrWhiteSpace(baseFolder))
+                return;
+
+            var clients = CollectTargets();
+            if (clients.Count == 0)
+            {
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
             }
 
-            string message = saved == targets.Count
-                ? $"Saved the Script logs of {saved} client(s) to:\r\n{exportFolder}"
-                : $"Saved {saved} of {targets.Count} Script logs to:\r\n{exportFolder}\r\n\r\nSome clients did not answer in time.";
+            string exportFolder = ScriptLogExport.CreateExportFolder(baseFolder);
+            token = ScriptLogExport.CreateRequest(exportFolder);
+
+            List<ScriptLogExport.Target> targets = new();
+            foreach (var (hwnd, position, process) in clients)
+            {
+                // A client whose window is gone can't answer, so it isn't waited for.
+                bool asked = PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(position), new IntPtr(token.Value));
+                targets.Add(new ScriptLogExport.Target(position, () => asked && IsRunning(process)));
+            }
+
+            ScriptLogExport.Result export = await ScriptLogExport.WaitAsync(exportFolder, targets, TimeSpan.FromSeconds(10));
+            // Before the message box, which stays open until the user answers: no client may start a log after this.
+            ScriptLogExport.DeleteRequest(token.Value);
+            token = null;
+
+            string message = export.IsComplete
+                ? $"Saved the Script logs of {export.Saved} client(s) to:\r\n{exportFolder}"
+                : $"Saved {export.Saved} of {export.Total} Script logs to:\r\n{exportFolder}\r\n\r\nThe other clients were closed, failed to save or did not answer in time.";
             DialogResult result = dialogService.ShowMessageBox(message, "Save All Logs", "Open Folder", "OK");
             if (result.Text == "Open Folder")
                 Process.Start(new ProcessStartInfo { FileName = exportFolder, UseShellExecute = true });
@@ -3382,29 +3361,23 @@ public partial class TabbedHostWindow : Window
         }
         finally
         {
-            if (requestFile is not null)
-            {
-                try
-                {
-                    File.Delete(requestFile);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Harmless: a later export uses another token, so a leftover request file is never read again
-                    Trace.WriteLine($"Save All Logs: could not delete the request file {requestFile}: {ex.Message}");
-                }
-            }
+            if (token is not null)
+                ScriptLogExport.DeleteRequest(token.Value);
             if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
         }
     }
 
-    // "Logs_<date time>_<guid>". The GUID makes the name unique by itself: an exists-then-create check is not atomic,
-    // and CreateDirectory succeeds on an existing folder, so two exports could otherwise end up sharing one.
-    private static string CreateUniqueExportFolder(string baseFolder)
+    // A tab closed meanwhile disposes its Process, whose HasExited then throws.
+    private static bool IsRunning(Process process)
     {
-        string folder = Path.Combine(baseFolder, $"Logs_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(folder);
-        return folder;
+        try
+        {
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
     }
 
     private void UpdateGridViewBorderColor()

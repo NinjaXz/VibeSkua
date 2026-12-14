@@ -25,7 +25,7 @@ public class UnifiedSettingsService
 
         Directory.CreateDirectory(ClientFileSources.SkuaDIR);
 
-        _fileMutex = new Mutex(false, @"Global\VibeSkua.Settings.IO");
+        _fileMutex = new Mutex(false, ClientFileSources.GlobalName("VibeSkua.Settings.IO"));
     }
 
     public void Initialize(AppRole role)
@@ -41,6 +41,7 @@ public class UnifiedSettingsService
             try
             {
                 mutexAcquired = AcquireFileMutex();
+                DeleteLeftoverTempFiles();
 
                 if (!File.Exists(ClientFileSources.SkuaSettingsDIR))
                 {
@@ -622,7 +623,7 @@ public class UnifiedSettingsService
 
     /// <summary>
     /// Takes over the file's current content before a save, so the save does not write back old values or defaults.
-    /// Throws when the file cannot be read. A corrupt file is set aside and the settings in memory are kept.
+    /// Throws when the file cannot be read, or is corrupt and no copy of it could be kept. A corrupt file is set aside and the settings in memory are kept.
     /// Call with the file mutex held.
     /// </summary>
     private void RefreshFromFile()
@@ -637,20 +638,36 @@ public class UnifiedSettingsService
         catch (Exception ex) when (!IsFileAccessError(ex))
         {
             Console.WriteLine($"Settings file is corrupt, kept the current settings: {ex.Message}");
-            BackupCorruptFile();
+            // The save that follows replaces the file, and it may be the only one holding the user's accounts.
+            if (!BackupCorruptFile())
+                throw new IOException("The settings file is corrupt and could not be backed up, so it was not replaced.", ex);
         }
     }
 
     private static bool IsFileAccessError(Exception ex) => ex is IOException or UnauthorizedAccessException;
 
-    // Antivirus, sync and backup tools can hold the file for a moment, so a failed read is retried for about a second.
-    private static string ReadSettingsText()
+    // Left by a process that was killed in the middle of a save. Call with the file mutex held: no save is under way then.
+    private static void DeleteLeftoverTempFiles()
+    {
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(ClientFileSources.SkuaDIR, Path.GetFileName(ClientFileSources.SkuaSettingsDIR) + ".*.tmp"))
+                File.Delete(file);
+        }
+        catch (Exception ex) when (IsFileAccessError(ex))
+        {
+            Console.WriteLine($"Could not delete leftover temporary settings files: {ex.Message}");
+        }
+    }
+
+    // Antivirus, sync and backup tools can hold the file for a moment, so a failed access is retried for about a second.
+    private static T RetryFileAccess<T>(Func<T> action)
     {
         for (int attempt = 1; ; attempt++)
         {
             try
             {
-                return File.ReadAllText(ClientFileSources.SkuaSettingsDIR);
+                return action();
             }
             catch (Exception ex) when (IsFileAccessError(ex) && attempt < 10)
             {
@@ -665,7 +682,7 @@ public class UnifiedSettingsService
     /// </summary>
     private SettingsRoot? ReadSettingsFile()
     {
-        string json = ReadSettingsText();
+        string json = RetryFileAccess(() => File.ReadAllText(ClientFileSources.SkuaSettingsDIR));
         SettingsRoot? loaded = JsonSerializer.Deserialize<SettingsRoot>(json, GetJsonOptions());
         if (loaded == null)
             return null;
@@ -690,19 +707,35 @@ public class UnifiedSettingsService
         {
             mutexAcquired = AcquireFileMutex();
 
-            string tempFile = ClientFileSources.SkuaSettingsDIR + ".tmp";
+            // A name of its own, so not even a process that doesn't hold the mutex (an older version, a leftover of
+            // a crash) can have its content moved into place by this save.
+            string tempFile = $"{ClientFileSources.SkuaSettingsDIR}.{Environment.ProcessId}-{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (FileStream stream = new(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(stream, _root, GetJsonOptions());
+                    // On disk before it replaces the last good file, so a power cut can't leave an empty one.
+                    stream.Flush(flushToDisk: true);
+                }
 
-            JsonSerializerOptions options = GetJsonOptions();
-            string json = JsonSerializer.Serialize(_root, options);
-            File.WriteAllText(tempFile, json);
-
-            // Replace the destination directly so a failed write does not delete the last good settings file.
-            File.Move(tempFile, ClientFileSources.SkuaSettingsDIR, overwrite: true);
+                // Replace the destination directly so a failed write does not delete the last good settings file.
+                RetryFileAccess(() =>
+                {
+                    File.Move(tempFile, ClientFileSources.SkuaSettingsDIR, overwrite: true);
+                    return true;
+                });
+            }
+            catch
+            {
+                try { File.Delete(tempFile); } catch { }
+                throw;
+            }
 
             // Signal cross-process settings change event
             try
             {
-                using EventWaitHandle notifyEvent = new(false, EventResetMode.AutoReset, @"Global\VibeSkua.Settings.Changed");
+                using EventWaitHandle notifyEvent = new(false, EventResetMode.AutoReset, ClientFileSources.GlobalName("VibeSkua.Settings.Changed"));
                 notifyEvent.Set();
             }
             catch { }
@@ -765,7 +798,8 @@ public class UnifiedSettingsService
         return changed;
     }
 
-    private void BackupCorruptFile()
+    /// <summary>Moves a corrupt settings file aside. False when that failed; the file is then still in place.</summary>
+    private static bool BackupCorruptFile()
     {
         try
         {
@@ -773,11 +807,19 @@ public class UnifiedSettingsService
             {
                 // One copy per incident: an earlier copy may be the only one that still holds the user's accounts.
                 string backupPath = $"{ClientFileSources.SkuaSettingsDIR}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss-fff}";
-                File.Copy(ClientFileSources.SkuaSettingsDIR, backupPath, overwrite: true);
-                File.Delete(ClientFileSources.SkuaSettingsDIR);
+                RetryFileAccess(() =>
+                {
+                    File.Move(ClientFileSources.SkuaSettingsDIR, backupPath, overwrite: false);
+                    return true;
+                });
             }
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Could not back up the corrupt settings file: {ex.Message}");
+            return false;
+        }
     }
 
     private JsonSerializerOptions GetJsonOptions()
@@ -903,7 +945,7 @@ public class UnifiedSettingsService
                 result = next;
                 return true;
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException || IsFileAccessError(ex))
             {
                 Console.WriteLine($"Error updating setting '{key}': {ex.Message}");
                 result = Get(key, defaultValue);
@@ -917,15 +959,25 @@ public class UnifiedSettingsService
         }
     }
 
-    // A process that exited while holding the mutex leaves it abandoned; the wait still acquires it.
+    // Held only around reads and writes of one file, so a longer wait means another process is stuck.
+    private static readonly TimeSpan FileMutexTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Takes the cross-process file mutex; pair each call with one ReleaseMutex on the same thread. The mutex counts
+    /// nested calls of its owner, so a Set that calls SaveSettings never waits for itself. Always taken after _lock.
+    /// Throws an IOException, as any other failure to reach the file, when another process does not let go of it.
+    /// </summary>
     private bool AcquireFileMutex()
     {
         try
         {
-            _fileMutex.WaitOne();
+            if (!_fileMutex.WaitOne(FileMutexTimeout))
+                throw new IOException("Another VibeSkua process is holding the settings file.");
         }
         catch (AbandonedMutexException)
         {
+            // A process exited while holding the mutex; this wait still acquired it. The file itself is whole:
+            // saves replace it in one step.
         }
         return true;
     }

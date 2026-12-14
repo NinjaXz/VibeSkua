@@ -788,7 +788,7 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
             // 1. Cross-process instant signaling via named EventWaitHandle
             try
             {
-                _globalNotifyEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\VibeSkua.Settings.Changed");
+                _globalNotifyEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ClientFileSources.GlobalName("VibeSkua.Settings.Changed"));
                 _registeredWaitHandle = ThreadPool.RegisterWaitForSingleObject(
                     _globalNotifyEvent,
                     (state, timedOut) =>
@@ -1080,8 +1080,6 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
             return;
         }
 
-        _scriptManager.OverrideStorage = null;
-        _scriptManager.SetLoadedScript(scriptPath);
         await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, scriptPath, ScriptProfile.Value);
     }
 
@@ -1108,7 +1106,6 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
 
         ScriptProfile.Select(created.Storage);
         SaveScriptProfileChoice();
-        _scriptManager.SetLoadedScript(ScriptPath);
         // The new profile starts as a copy of the profile that was selected.
         await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, ScriptPath, created.Storage, sourceValue ?? ScriptOptionProfiles.DefaultValue);
     }

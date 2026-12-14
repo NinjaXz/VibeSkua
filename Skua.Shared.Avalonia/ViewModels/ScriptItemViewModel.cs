@@ -36,8 +36,11 @@ public partial class ScriptItemViewModel : ObservableObject
     /// <summary>Options profile the Manager chose for this item: null = the item's own options, "default" or a profile's storage.</summary>
     public string? OptionsProfile { get; set; }
 
-    // Null (the script's own Default options) when the Manager chose Default.
-    public string? Storage => OptionsProfile is null
+    /// <summary>
+    /// The options storage this item runs with: its own when no profile was chosen, null (the script's own Default
+    /// options) for Default or a profile that doesn't exist for this script, otherwise the profile's storage.
+    /// </summary>
+    public string? Storage => Services.ScriptOptionProfiles.IsOwnOptions(OptionsProfile)
         ? $"Queue_{System.IO.Path.GetFileNameWithoutExtension(Path)}_{Id}"
-        : Services.ScriptOptionProfiles.StorageFor(OptionsProfile);
+        : Services.ScriptOptionProfiles.Resolve(Path, OptionsProfile);
 }

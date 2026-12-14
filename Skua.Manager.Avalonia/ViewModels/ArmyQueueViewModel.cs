@@ -327,38 +327,8 @@ public partial class ArmyQueueViewModel : ObservableRecipient
         await ConfigureScriptInternal(member.ScriptPath, storageName);
     }
 
-    private async Task ConfigureScriptInternal(string scriptPath, string storageName)
-    {
-        try
-        {
-            _scriptManager.SetLoadedScript(scriptPath);
-            object? compiled = await Task.Run(() => _scriptManager.Compile(File.ReadAllText(scriptPath)));
-            if (compiled == null)
-            {
-                _dialogService.ShowMessageBox("Failed to compile script for configuration.", "Script Error");
-                return;
-            }
-
-            _scriptManager.OverrideStorage = storageName;
-            _scriptManager.LoadScriptConfig(compiled);
-            if (_scriptManager.Config != null && (_scriptManager.Config.Options.Count > 0 || _scriptManager.Config.MultipleOptions.Count > 0))
-            {
-                _scriptManager.Config.Configure();
-            }
-            else
-            {
-                _dialogService.ShowMessageBox("The loaded script has no options to configure.", "No Options");
-            }
-        }
-        catch (Exception ex)
-        {
-            _dialogService.ShowMessageBox($"Script cannot be configured as it has compilation errors:\n{ex.Message}", "Script Error");
-        }
-        finally
-        {
-            _scriptManager.OverrideStorage = null;
-        }
-    }
+    private Task ConfigureScriptInternal(string scriptPath, string storageName) =>
+        ScriptOptionProfiles.ConfigureStorageAsync(_scriptManager, _dialogService, scriptPath, storageName);
 
     public ObservableCollection<ArmyQueueStepViewModel> Steps { get; }
     public ObservableCollection<string> Presets { get; }

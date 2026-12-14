@@ -162,30 +162,38 @@ public sealed class SkuaStartupHandler : IDisposable
                     try
                     {
                         var scriptLoader = Ioc.Default.GetRequiredService<ScriptLoaderViewModel>();
+                        IScriptManager scriptManager = scriptLoader.ScriptManager;
+                        // Loaded first: loading another script drops the options chosen for the one before it.
+                        scriptLoader.LoadScript(_options.Script);
                         // Silent options apply to this launched start only, not to scripts the user starts later.
-                        bool previousSilentConfig = scriptLoader.ScriptManager.SilentConfig;
+                        bool previousSilentConfig = scriptManager.SilentConfig;
                         if (!string.IsNullOrWhiteSpace(_options.ScriptOptionsStorage))
                         {
-                            scriptLoader.ScriptManager.OverrideStorage = _options.ScriptOptionsStorage;
-                            scriptLoader.ScriptManager.SilentConfig = true;
+                            if (ScriptOptionProfiles.IsValidStorage(_options.ScriptOptionsStorage))
+                                scriptManager.OverrideStorage = _options.ScriptOptionsStorage;
+                            else
+                                Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Options] \"{_options.ScriptOptionsStorage}\" is not a valid options storage; ignored.");
                         }
                         else if (_options.ScriptOptionsProfile is not null)
                         {
                             // The Manager picked the options profile: this start uses it, and the Script Loader
                             // remembers it as the account's profile for the script.
-                            scriptLoader.UseProfileForNextStart(ScriptOptionProfiles.StorageFor(_options.ScriptOptionsProfile));
-                            if (_options.SilentConfig)
-                                scriptLoader.ScriptManager.SilentConfig = true;
+                            string? storage = ScriptOptionProfiles.Resolve(_options.Script, _options.ScriptOptionsProfile, out string? problem);
+                            if (problem is not null)
+                                Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Options] {problem}");
+                            scriptLoader.UseProfileForNextStart(_options.Script, storage, remember: problem is null);
                         }
+                        // A queue's own options storage has always implied silent options.
+                        if (_options.SilentConfig || !string.IsNullOrWhiteSpace(_options.ScriptOptionsStorage))
+                            scriptManager.SilentConfig = true;
                         try
                         {
-                            scriptLoader.LoadScript(_options.Script);
                             // Returns once the start has passed its options step
                             await scriptLoader.StartScriptAsync(_options.Script);
                         }
                         finally
                         {
-                            scriptLoader.ScriptManager.SilentConfig = previousSilentConfig;
+                            scriptManager.SilentConfig = previousSilentConfig;
                         }
                     }
                     catch (Exception ex)

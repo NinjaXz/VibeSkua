@@ -240,7 +240,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
 
         try
         {
-            await ConfigureProfileAsync(NullIfEmpty(SelectedScriptProfile?.Storage));
+            await ConfigureProfileAsync(CheckedSelectedStorage());
         }
         catch (Exception ex)
         {
@@ -259,23 +259,25 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
     public bool CanChangeScriptProfile => SelectedScriptProfile is { Storage.Length: > 0 };
 
     private bool _applyingProfileSelection;
-    // Set once the profile is picked by hand after loading the script. Until then, starting re-reads the account's
-    // remembered profile, so a script loaded before login still gets that account's choice.
-    private bool _profileChosenManually;
-    // A profile the launcher chose for the next start (the Manager's --script-options-profile; null = Default).
-    // Used as given rather than re-read from the account's remembered profile, which another client could change
-    // in between.
-    private bool _hasLaunchProfile;
-    private string? _launchProfile;
+    // Set once the profile is picked by hand after loading the script: for which script, and by the account logged in
+    // then (null before login). Until then, starting re-reads the account's remembered profile, so a script loaded
+    // before login still gets that account's choice.
+    private sealed record ManualChoice(string ScriptPath, string? Account);
+    private ManualChoice? _manualChoice;
+    // A profile the launcher chose for the next start of a script (the Manager's --script-options-profile; null
+    // storage = Default). Used as given rather than re-read from the account's remembered profile, which another
+    // client could change in between.
+    private sealed record LaunchProfile(string ScriptPath, string? Storage, bool Remember);
+    private LaunchProfile? _launchProfile;
 
     private string ScriptKey => ScriptOptionProfiles.ScriptKey(ScriptManager.LoadedScript);
 
-    /// <summary>Makes the next start use this profile (a storage, or null for Default) and remember it for the account.</summary>
-    public void UseProfileForNextStart(string? storage)
-    {
-        _launchProfile = storage;
-        _hasLaunchProfile = true;
-    }
+    /// <summary>
+    /// Makes the next start of <paramref name="scriptPath"/> use this profile (a storage, or null for Default) and,
+    /// with <paramref name="remember"/>, remembers it for the account.
+    /// </summary>
+    public void UseProfileForNextStart(string scriptPath, string? storage, bool remember = true) =>
+        _launchProfile = new(scriptPath, storage, remember);
 
     partial void OnSelectedScriptProfileChanged(ScriptOptionProfiles.Profile? value)
     {
@@ -283,8 +285,11 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         if (_applyingProfileSelection || value is null || string.IsNullOrWhiteSpace(ScriptManager.LoadedScript))
             return;
 
-        _profileChosenManually = true;
+        // An explicit choice replaces the options the launcher set for this script; keeping those would show one
+        // profile and run or edit another.
+        ScriptManager.OverrideStorage = null;
         string? username = CurrentUsername();
+        _manualChoice = new(ScriptManager.LoadedScript, username);
         if (username is not null)
             SaveSelection(username, NullIfEmpty(value.Storage));
     }
@@ -304,7 +309,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
 
     private void LoadProfilesForScript()
     {
-        _profileChosenManually = false;
+        _manualChoice = null;
         string? username = CurrentUsername();
         string? storage = username is not null && !string.IsNullOrWhiteSpace(ScriptManager.LoadedScript)
             ? ScriptOptionProfiles.GetSelection(username, ScriptKey)
@@ -338,26 +343,38 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             return null;
 
         string? username = CurrentUsername();
-        if (_hasLaunchProfile)
+        LaunchProfile? launch = _launchProfile;
+        _launchProfile = null;
+        if (launch is not null && string.Equals(launch.ScriptPath, ScriptManager.LoadedScript, StringComparison.OrdinalIgnoreCase))
         {
             // Later starts of this script keep it too, as if it had been picked by hand.
-            _hasLaunchProfile = false;
-            RefreshScriptProfiles(_launchProfile);
-            _profileChosenManually = true;
-            if (username is not null)
-                SaveSelection(username, _launchProfile);
-            // The launcher's profile is used as given: the list may not show it (its file could not be read, or the
-            // script path gave another key), and falling back to Default would run with the wrong options.
-            return _launchProfile;
-        }
-        else if (username is not null)
-        {
-            if (_profileChosenManually)
-                SaveSelection(username, NullIfEmpty(SelectedScriptProfile?.Storage));
-            else
-                RefreshScriptProfiles(ScriptOptionProfiles.GetSelection(username, ScriptKey));
+            RefreshScriptProfiles(launch.Storage);
+            _manualChoice = new(launch.ScriptPath, username);
+            if (username is not null && launch.Remember)
+                SaveSelection(username, launch.Storage);
+            // Already checked by the launcher's caller, and used as given: the list may not show it when its file
+            // can't be read, and falling back to Default would run with the wrong options.
+            return launch.Storage;
         }
 
+        // A choice made for another script or by another account is neither used nor remembered for this one.
+        if (_manualChoice is { } choice
+            && string.Equals(choice.ScriptPath, ScriptManager.LoadedScript, StringComparison.OrdinalIgnoreCase)
+            && (username is null || choice.Account is null || string.Equals(choice.Account, username, StringComparison.OrdinalIgnoreCase)))
+        {
+            _manualChoice = choice with { Account = choice.Account ?? username };
+            // Another client or the Manager may have deleted the chosen profile since it was picked.
+            string? storage = CheckedSelectedStorage();
+            if (username is not null)
+                SaveSelection(username, storage);
+            return storage;
+        }
+
+        _manualChoice = null;
+        // Logged out: the profile shown, if it is this script's
+        if (username is null)
+            return CheckedSelectedStorage();
+        RefreshScriptProfiles(ScriptOptionProfiles.GetSelection(username, ScriptKey));
         return NullIfEmpty(SelectedScriptProfile?.Storage);
     }
 
@@ -387,6 +404,18 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             log.ScriptLog($"[Options] Profile \"{ProfileName(profileStorage)}\" has no saved options ({profileStorage}.cfg): the script's default values are used.");
     }
 
+    // The selected profile's storage, or null (Default, also selected then) when it has been deleted elsewhere.
+    private string? CheckedSelectedStorage()
+    {
+        string? storage = ScriptOptionProfiles.Resolve(ScriptManager.LoadedScript, NullIfEmpty(SelectedScriptProfile?.Storage), out string? problem);
+        if (problem is not null)
+        {
+            Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Options] {problem}");
+            RefreshScriptProfiles(null);
+        }
+        return storage;
+    }
+
     private string ProfileName(string storage) =>
         ScriptProfiles.FirstOrDefault(p => p.Storage == storage)?.Name ?? storage;
 
@@ -399,44 +428,13 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         return true;
     }
 
-    // Opens the options window for a profile (null = Default). With copyFromSelected, a profile that has no options
-    // file yet first gets a copy of the source profile's file (sourceStorage, null = Default).
-    private async Task ConfigureProfileAsync(string? storage, bool copyFromSelected = false, string? sourceStorage = null)
-    {
-        object compiled = await Task.Run(() => ScriptManager.Compile(File.ReadAllText(ScriptManager.LoadedScript))!);
-
-        if (copyFromSelected && storage is not null && !File.Exists(ScriptOptionProfiles.OptionsFile(storage)))
-        {
-            bool sourceApplied = ApplyProfileOverride(sourceStorage);
-            try
-            {
-                ScriptManager.LoadScriptConfig(compiled);
-            }
-            finally
-            {
-                if (sourceApplied)
-                    ScriptManager.OverrideStorage = null;
-            }
-            string? source = ScriptManager.Config?.OptionsFile;
-            if (!string.IsNullOrWhiteSpace(source) && File.Exists(source))
-                File.Copy(source, ScriptOptionProfiles.OptionsFile(storage));
-        }
-
-        bool applied = ApplyProfileOverride(storage);
-        try
-        {
-            ScriptManager.LoadScriptConfig(compiled);
-            if (ScriptManager.Config!.Options.Count > 0 || ScriptManager.Config.MultipleOptions.Count > 0)
-                ScriptManager.Config.Configure();
-            else
-                _dialogService.ShowMessageBox("The loaded script has no options to configure.", "No Options");
-        }
-        finally
-        {
-            if (applied)
-                ScriptManager.OverrideStorage = null;
-        }
-    }
+    // Opens the options window for a profile (null = Default), or for the options the launcher set for this script.
+    // With copyFromSelected, a profile that has no options file yet first gets a copy of the source profile's file
+    // (sourceStorage, null = Default).
+    private Task ConfigureProfileAsync(string? storage, bool copyFromSelected = false, string? sourceStorage = null) =>
+        ScriptOptionProfiles.ConfigureStorageAsync(ScriptManager, _dialogService, ScriptManager.LoadedScript,
+            copyFromSelected ? storage : ScriptManager.OverrideStorage ?? storage,
+            copyFromSelected, sourceStorage);
 
     [RelayCommand]
     private async Task NewScriptProfile()
@@ -448,7 +446,8 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         if (name is null)
             return;
 
-        string? sourceStorage = NullIfEmpty(SelectedScriptProfile?.Storage);
+        // What the options in use are now: the launcher's, if it set any, else the selected profile's.
+        string? sourceStorage = ScriptManager.OverrideStorage ?? CheckedSelectedStorage();
         ScriptOptionProfiles.Profile? created = ScriptOptionProfiles.Create(ScriptKey, name);
         if (created is null)
         {

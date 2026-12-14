@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.Messaging;
 using Skua.Core.Interfaces;
 using Skua.Core.Models;
 using System;
@@ -30,33 +31,102 @@ public static class ScriptOptionProfiles
     /// <summary>Client argument naming the profile (storage or <see cref="DefaultValue"/>) a launched client uses.</summary>
     public const string LaunchArgument = "--script-options-profile";
 
+    /// <summary>Sent on <see cref="WeakReferenceMessenger.Default"/> after this process changed a script's profiles.</summary>
+    public sealed record ProfilesChangedMessage(string ScriptKey);
+
     /// <summary>
-    /// The OverrideStorage for a profile value: null for Default (the script's own options file). A value that is not
-    /// a plain file name (it could come from an imported playlist or queue) also gives null, so it can never point the
-    /// options file outside the options folder.
+    /// True when a saved value means "no profile chosen": the item keeps the options storage of its own (a queue
+    /// item, squad, member or schedule step). Distinct from <see cref="DefaultValue"/>, the script's own options.
     /// </summary>
-    public static string? StorageFor(string? value)
+    public static bool IsOwnOptions(string? value) => string.IsNullOrWhiteSpace(value);
+
+    /// <summary>
+    /// The options storage a profile value stands for when used with <paramref name="scriptPath"/>: null for Default
+    /// (the script's own options file), otherwise the storage of a profile that exists and belongs to that script.
+    /// Any other value (a deleted profile, another script's, or anything else an imported playlist or queue may hold)
+    /// also gives null, with <paramref name="problem"/> saying why.
+    /// </summary>
+    public static string? Resolve(string scriptPath, string? value, out string? problem)
     {
-        if (string.IsNullOrEmpty(value) || value == DefaultValue)
+        problem = null;
+        if (string.IsNullOrWhiteSpace(value) || value == DefaultValue)
             return null;
-        if (value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || value.Trim('.').Length == 0)
+        if (!IsValidStorage(value))
         {
-            Trace.WriteLine($"[ScriptOptionProfiles] Ignored the options profile \"{value}\": not a valid storage name.");
+            problem = $"The options profile \"{value}\" is not a valid profile; using the Default options.";
             return null;
         }
-        return value;
+
+        if (TryGetProfiles(ScriptKey(scriptPath), out List<Profile> profiles))
+        {
+            if (profiles.FirstOrDefault(p => p.Storage.Equals(value, StringComparison.OrdinalIgnoreCase)) is { } profile)
+                return profile.Storage;
+            problem = $"The options profile \"{value}\" does not exist for {Path.GetFileName(scriptPath)} (it may have been deleted); using the Default options.";
+            return null;
+        }
+
+        // The list can't be read right now, so it can't say whether the profile was deleted. The profile's own file
+        // still can: it names the script and is removed with the profile.
+        if (value.StartsWith(StoragePrefix(scriptPath), StringComparison.OrdinalIgnoreCase) && File.Exists(OptionsFile(value)))
+            return value;
+        problem = $"The options profile \"{value}\" could not be checked for {Path.GetFileName(scriptPath)}; using the Default options.";
+        return null;
+    }
+
+    /// <summary>As <see cref="Resolve(string, string?, out string?)"/>, writing the problem to the trace log.</summary>
+    public static string? Resolve(string scriptPath, string? value)
+    {
+        string? storage = Resolve(scriptPath, value, out string? problem);
+        if (problem is not null)
+            Trace.WriteLine($"[ScriptOptionProfiles] {problem}");
+        return storage;
+    }
+
+    /// <summary>True for a storage named by <see cref="Create"/>, as opposed to a queue's own options storage.</summary>
+    public static bool IsProfileStorage(string storage) => storage.StartsWith("Profile_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for a plain file name, so "&lt;storage&gt;.cfg" always lands directly inside the options folder.</summary>
+    public static bool IsValidStorage(string? storage) =>
+        !string.IsNullOrWhiteSpace(storage)
+        && storage.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && storage.Trim('.', ' ').Length > 0
+        && string.Equals(Path.GetDirectoryName(Path.GetFullPath(OptionsPath(storage))), Path.GetFullPath(ClientFileSources.SkuaOptionsDIR), StringComparison.OrdinalIgnoreCase);
+
+    private static string StoragePrefix(string script)
+    {
+        string baseName = Path.GetFileNameWithoutExtension(script);
+        foreach (char invalid in Path.GetInvalidFileNameChars())
+            baseName = baseName.Replace(invalid, '_');
+        return $"Profile_{baseName}_";
     }
 
     /// <summary>
     /// Opens the options window of <paramref name="scriptPath"/> for a profile value (Default or a profile's
     /// storage). With <paramref name="copyFromValue"/>, a profile without an options file first gets a copy of that
-    /// profile's file. Restores OverrideStorage to null afterwards, as the Manager's other option editors do.
+    /// profile's file.
     /// </summary>
-    public static async Task ConfigureAsync(IScriptManager scriptManager, IDialogService dialogService, string scriptPath, string? value, string? copyFromValue = null)
+    public static Task ConfigureAsync(IScriptManager scriptManager, IDialogService dialogService, string scriptPath, string? value, string? copyFromValue = null) =>
+        ConfigureStorageAsync(scriptManager, dialogService, scriptPath,
+            Resolve(scriptPath, value),
+            copyFromValue is not null,
+            copyFromValue is null ? null : Resolve(scriptPath, copyFromValue));
+
+    /// <summary>
+    /// Opens the options window of <paramref name="scriptPath"/> for an options storage (null = the script's own).
+    /// With <paramref name="copyFromSource"/>, a storage without an options file first gets a copy of
+    /// <paramref name="sourceStorage"/>'s; an existing file is never overwritten. The manager's loaded script and
+    /// OverrideStorage are put back afterwards, also when this fails.
+    /// </summary>
+    public static async Task ConfigureStorageAsync(IScriptManager scriptManager, IDialogService dialogService, string scriptPath, string? storage, bool copyFromSource = false, string? sourceStorage = null)
     {
+        string previousScript = scriptManager.LoadedScript;
+        string? previousOverride = scriptManager.OverrideStorage;
+        bool switchScript = !string.Equals(previousScript, scriptPath, StringComparison.OrdinalIgnoreCase);
         try
         {
-            scriptManager.SetLoadedScript(scriptPath);
+            // Compile resolves the script's includes relative to the loaded script.
+            if (switchScript)
+                scriptManager.SetLoadedScript(scriptPath);
             object? compiled = await Task.Run(() => scriptManager.Compile(File.ReadAllText(scriptPath)));
             if (compiled is null)
             {
@@ -64,14 +134,13 @@ public static class ScriptOptionProfiles
                 return;
             }
 
-            string? storage = StorageFor(value);
-            if (copyFromValue is not null && storage is not null && !File.Exists(OptionsFile(storage)))
+            if (copyFromSource && storage is not null && !File.Exists(OptionsFile(storage)))
             {
-                scriptManager.OverrideStorage = StorageFor(copyFromValue);
+                scriptManager.OverrideStorage = sourceStorage;
                 scriptManager.LoadScriptConfig(compiled);
                 string? source = scriptManager.Config?.OptionsFile;
                 if (!string.IsNullOrWhiteSpace(source) && File.Exists(source))
-                    File.Copy(source, OptionsFile(storage));
+                    File.Copy(source, OptionsFile(storage), overwrite: false);
             }
 
             scriptManager.OverrideStorage = storage;
@@ -87,7 +156,14 @@ public static class ScriptOptionProfiles
         }
         finally
         {
-            scriptManager.OverrideStorage = null;
+            // The script first: loading another script drops the override (see IScriptManager.SetLoadedScript).
+            // A script something else loaded meanwhile is left alone, and so is its override.
+            if (string.Equals(scriptManager.LoadedScript, scriptPath, StringComparison.OrdinalIgnoreCase))
+            {
+                if (switchScript)
+                    scriptManager.SetLoadedScript(previousScript);
+                scriptManager.OverrideStorage = previousOverride;
+            }
         }
     }
 
@@ -173,8 +249,22 @@ public static class ScriptOptionProfiles
         return LegacyKeyFor(scriptKey) is { } legacyKey && data.Scripts.TryGetValue(legacyKey, out profiles) ? profiles : null;
     }
 
-    public static List<Profile> GetProfiles(string scriptKey) =>
-        FindProfiles(Read(), scriptKey)?.ToList() ?? new();
+    public static List<Profile> GetProfiles(string scriptKey)
+    {
+        TryGetProfiles(scriptKey, out List<Profile> profiles);
+        return profiles;
+    }
+
+    /// <summary>
+    /// The script's profiles. False (and an empty list) when the profiles file can't be read or parsed, which says
+    /// nothing about which profiles exist.
+    /// </summary>
+    public static bool TryGetProfiles(string scriptKey, out List<Profile> profiles)
+    {
+        bool readable = TryRead(out Data data);
+        profiles = FindProfiles(data, scriptKey)?.ToList() ?? new();
+        return readable;
+    }
 
     public static Profile? Create(string scriptKey, string name)
     {
@@ -185,18 +275,17 @@ public static class ScriptOptionProfiles
             if (IsTaken(profiles, name, null))
                 return;
 
-            string baseName = Path.GetFileNameWithoutExtension(scriptKey);
-            foreach (char invalid in Path.GetInvalidFileNameChars())
-                baseName = baseName.Replace(invalid, '_');
             // The storage names the profile's options file, so it must not be one another profile already uses.
             string storage;
             do
-                storage = $"Profile_{baseName}_{Guid.NewGuid().ToString("N")[..8]}";
+                storage = StoragePrefix(scriptKey) + Guid.NewGuid().ToString("N")[..8];
             while (data.Scripts.Values.Any(list => list.Any(p => p.Storage.Equals(storage, StringComparison.OrdinalIgnoreCase)))
                    || File.Exists(OptionsFile(storage)));
             created = new Profile { Name = name, Storage = storage };
             profiles.Add(created);
         });
+        if (created is not null)
+            NotifyChanged(scriptKey);
         return created;
     }
 
@@ -212,17 +301,28 @@ public static class ScriptOptionProfiles
             profile.Name = newName;
             renamed = true;
         });
+        if (renamed)
+            NotifyChanged(scriptKey);
         return renamed;
     }
 
+    private static void NotifyChanged(string scriptKey) =>
+        WeakReferenceMessenger.Default.Send(new ProfilesChangedMessage(scriptKey));
+
     public static void Delete(string scriptKey, string storage)
     {
+        bool deleted = false;
         Update(data =>
         {
-            FindProfiles(data, scriptKey)?.RemoveAll(p => p.Storage == storage);
+            deleted = FindProfiles(data, scriptKey)?.RemoveAll(p => p.Storage == storage) > 0;
+            if (!deleted)
+                return;
             foreach (string key in data.Selections.Where(kv => kv.Value == storage).Select(kv => kv.Key).ToList())
                 data.Selections.Remove(key);
         });
+        // Only a file that belonged to one of this script's profiles may be removed.
+        if (!deleted)
+            return;
 
         string optionsFile = OptionsFile(storage);
         try
@@ -235,12 +335,13 @@ public static class ScriptOptionProfiles
             // The profile is already gone from the list; its unused options file is only left behind.
             Trace.WriteLine($"[ScriptOptionProfiles] Could not delete the options file {optionsFile}: {ex.Message}");
         }
+        NotifyChanged(scriptKey);
     }
 
     /// <summary>The storage of the profile the account last chose for the script, or null for Default.</summary>
     public static string? GetSelection(string username, string scriptKey)
     {
-        Data data = Read();
+        TryRead(out Data data);
         if (!data.Selections.TryGetValue(SelectionKey(username, scriptKey), out string? storage)
             && !(LegacyKeyFor(scriptKey) is { } legacyKey && data.Selections.TryGetValue(SelectionKey(username, legacyKey), out storage)))
             return null;
@@ -263,7 +364,11 @@ public static class ScriptOptionProfiles
         });
     }
 
-    public static string OptionsFile(string storage) => Path.Combine(ClientFileSources.SkuaOptionsDIR, $"{storage}.cfg");
+    /// <summary>The options file of a storage. Throws for a storage that would be a file outside the options folder.</summary>
+    public static string OptionsFile(string storage) =>
+        IsValidStorage(storage) ? OptionsPath(storage) : throw new ArgumentException($"\"{storage}\" is not a valid options storage name.", nameof(storage));
+
+    private static string OptionsPath(string storage) => Path.Combine(ClientFileSources.SkuaOptionsDIR, $"{storage}.cfg");
 
     private static bool IsTaken(List<Profile> profiles, string name, string? exceptStorage) =>
         name.Equals(DefaultProfileName, StringComparison.OrdinalIgnoreCase)
@@ -287,17 +392,20 @@ public static class ScriptOptionProfiles
     private static string SelectionKey(string username, string scriptKey) =>
         $"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(username.Trim().ToUpperInvariant())))[..16]}|{scriptKey}";
 
-    // For display: a file that can't be read shows no profiles (Default only) rather than failing the caller.
-    private static Data Read()
+    // False when the file exists but can't be read or parsed; data is then empty, so callers show Default only
+    // rather than fail.
+    private static bool TryRead(out Data data)
     {
         try
         {
-            return ReadFile(out _);
+            data = ReadFile(out bool unparsable);
+            return !unparsable;
         }
         catch (Exception ex)
         {
             Trace.WriteLine($"[ScriptOptionProfiles] Could not read {FilePath}: {ex.Message}");
-            return new();
+            data = new();
+            return false;
         }
     }
 
@@ -343,6 +451,37 @@ public static class ScriptOptionProfiles
         });
     }
 
+    // Restores the case-insensitive keys, which deserialization doesn't keep (merging keys that differ only in
+    // case), and leaves out entries nothing can use: nulls, and storages that aren't a file in the options folder.
+    private static Data Normalize(Data loaded)
+    {
+        Data data = new();
+        foreach ((string key, List<Profile>? profiles) in loaded.Scripts ?? new())
+        {
+            if (!data.Scripts.TryGetValue(key, out List<Profile>? merged))
+                data.Scripts[key] = merged = new();
+            foreach (Profile? profile in profiles ?? new())
+            {
+                if (profile is null || !IsValidStorage(profile.Storage))
+                {
+                    Trace.WriteLine($"[ScriptOptionProfiles] Ignored an invalid profile of {key} in {FilePath}.");
+                    continue;
+                }
+                if (merged.Any(p => p.Storage.Equals(profile.Storage, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                if (string.IsNullOrWhiteSpace(profile.Name))
+                    profile.Name = profile.Storage;
+                merged.Add(profile);
+            }
+        }
+        foreach ((string key, string? storage) in loaded.Selections ?? new())
+        {
+            if (!string.IsNullOrEmpty(storage))
+                data.Selections[key] = storage;
+        }
+        return data;
+    }
+
     // Null when the stream is not valid profiles JSON.
     private static Data? Deserialize(Stream stream)
     {
@@ -351,10 +490,7 @@ public static class ScriptOptionProfiles
             Data? data = JsonSerializer.Deserialize<Data>(stream);
             if (data is null)
                 return new();
-            // Restore case-insensitive keys, which deserialization doesn't keep.
-            data.Scripts = new(data.Scripts ?? new(), StringComparer.OrdinalIgnoreCase);
-            data.Selections = new(data.Selections ?? new(), StringComparer.OrdinalIgnoreCase);
-            return data;
+            return Normalize(data);
         }
         catch (JsonException ex)
         {

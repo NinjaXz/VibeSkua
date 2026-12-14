@@ -1162,36 +1162,10 @@ public partial class MainWindow : Window
     // Writes this client's Script log as "<Script>-P<position>.txt" into the folder the host window asked for. The
     // account name is left out on purpose so the exported logs can be shared.
     // requestToken names the request file of this export (the host gives each export its own).
-    private static void SaveScriptLogForHost(int position, int requestToken)
-    {
-        try
-        {
-            string requestFile = Path.Combine(Path.GetTempPath(), "VibeSkuaLogExport", $"{requestToken}.req");
-            if (!File.Exists(requestFile))
-                return;
-
-            string folder = File.ReadAllText(requestFile).Trim();
-            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-                return;
-
-            string loadedScript = Ioc.Default.GetRequiredService<IScriptManager>().LoadedScript;
-            string scriptName = string.IsNullOrWhiteSpace(loadedScript) ? "NoScript" : Path.GetFileNameWithoutExtension(loadedScript);
-            foreach (char invalid in Path.GetInvalidFileNameChars())
-                scriptName = scriptName.Replace(invalid, '_');
-
-            List<string> logs = Ioc.Default.GetRequiredService<ILogService>().GetLogs(Skua.Core.Models.LogType.Script);
-            // Written under a temporary name and then renamed: the host counts a client as done once its .txt exists,
-            // so the file must only appear complete.
-            string target = Path.Combine(folder, $"{scriptName}-P{position}.txt");
-            string temp = target + ".part";
-            File.WriteAllLines(temp, logs);
-            File.Move(temp, target, overwrite: true);
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine($"Army Control log export failed: {ex.GetType().Name}: {ex.Message}");
-        }
-    }
+    private static void SaveScriptLogForHost(int position, int requestToken) =>
+        Skua.Core.Services.ScriptLogExport.WriteLog(requestToken, position,
+            Ioc.Default.GetService<IScriptManager>()?.LoadedScript,
+            () => Ioc.Default.GetRequiredService<ILogService>().GetLogs(Skua.Core.Models.LogType.Script));
 
     // Avalonia's Position setter reads the new monitor's DPI into the window without raising ScalingChanged, so
     // the mouse can be mapped at one scale while layout and drawing use another (clicks land beside the buttons).
