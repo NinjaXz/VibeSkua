@@ -65,6 +65,14 @@ public sealed partial class AccountManagerViewModel : BotControlViewModelBase
         SetupSettingsWatcher();
     }
 
+    /// <summary>
+    /// Keeps the messages registered in the constructor when another Manager tab is selected. The base method
+    /// unregisters them all and nothing registers them again, which left the group and account buttons dead.
+    /// </summary>
+    protected override void OnDeactivated()
+    {
+    }
+
     private readonly string _exePath = SkuaExecutableLocator.ExecutablePath;
     private readonly ISettingsService _settingsService;
     private readonly IDialogService _dialogService;
