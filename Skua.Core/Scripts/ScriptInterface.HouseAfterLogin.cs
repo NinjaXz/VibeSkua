@@ -38,6 +38,13 @@ public partial class ScriptInterface
                 if (!(_characterLoaded || Player.Playing) || !OnMap(spawn))
                     return;
 
+                // The spawn map's own files must finish loading first: a map change sent while they are still
+                // loading can leave the client stuck on "Loading Map Files" for good.
+                for (int i = 0; i < 900 && !Map.Loaded; i++)
+                    await Task.Delay(50);
+                if (!Map.Loaded || !OnMap(spawn))
+                    return;
+
                 string user = Player.Username;
                 _logger.ScriptLog($"[{DateTime.Now:HH:mm:ss.fff}] [Login] Character loaded on {spawn}: going to the house.");
                 Send.Packet($"%xt%zm%house%1%{user}%");
@@ -47,16 +54,28 @@ public partial class ScriptInterface
                 // No house (or the server ignored it): a private whitemap room instead, as CoreBots does.
                 if (OnMap(spawn))
                 {
-                    int room = Random.Shared.Next(10000, 99999);
-                    _logger.ScriptLog($"[{DateTime.Now:HH:mm:ss.fff}] [Login] The house did not load: going to a private room (whitemap-{room}).");
-                    Send.Packet($"%xt%zm%cmd%1%tfer%{user}%whitemap-{room}%");
+                    GoToPrivateRoom(user, "The house did not load");
+                    return;
                 }
+
+                // Left the spawn map but the new map never finishes loading: a fresh map change restarts the load.
+                for (int i = 0; i < 80 && !Map.Loaded; i++)
+                    await Task.Delay(250);
+                if (!Map.Loaded)
+                    GoToPrivateRoom(user, "The house is stuck loading");
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Trace.WriteLine($"[Login] House after login failed: {ex.Message}");
             }
         });
+    }
+
+    private void GoToPrivateRoom(string user, string reason)
+    {
+        int room = Random.Shared.Next(10000, 99999);
+        _logger.ScriptLog($"[{DateTime.Now:HH:mm:ss.fff}] [Login] {reason}: going to a private room (whitemap-{room}).");
+        Send.Packet($"%xt%zm%cmd%1%tfer%{user}%whitemap-{room}%");
     }
 
     private bool OnMap(string map) => string.Equals(Map.Name, map, StringComparison.OrdinalIgnoreCase);
