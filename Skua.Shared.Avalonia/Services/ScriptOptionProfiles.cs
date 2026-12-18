@@ -425,7 +425,9 @@ public static class ScriptOptionProfiles
     private static void Update(Action<Data> change)
     {
         Directory.CreateDirectory(ClientFileSources.SkuaOptionsDIR);
-        using FileStream lockStream = WithRetry(() => new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+        // The lock can be held through several other clients' changes in a row (each one flushed to disk), as when many
+        // clients start a script at once, so it is waited for longer than a single file operation.
+        using FileStream lockStream = WithRetry(() => new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), LockAttempts);
 
         Data data = ReadFile(out bool unparsable);
         if (unparsable)
@@ -497,8 +499,12 @@ public static class ScriptOptionProfiles
         }
     }
 
+    // Retries 50 ms apart: about 2 s for one file operation, about 10 s for the lock.
+    private const int FileAttempts = 40;
+    private const int LockAttempts = 200;
+
     // Another client may hold the file for a moment (reading, or swapping in its own change).
-    private static T WithRetry<T>(Func<T> action)
+    private static T WithRetry<T>(Func<T> action, int attempts = FileAttempts)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -506,7 +512,7 @@ public static class ScriptOptionProfiles
             {
                 return action();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 40)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < attempts)
             {
                 Thread.Sleep(50);
             }
