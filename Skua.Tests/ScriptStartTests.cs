@@ -309,6 +309,63 @@ public class ScriptStartTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Loader_choice_made_while_disconnected_belongs_to_the_cached_account()
+    {
+        string alice = Remember("alice", _farm, "Alice's");
+        string picked = ScriptOptionProfiles.Create(ScriptOptionProfiles.ScriptKey(_farm), "Picked")!.Storage;
+        File.WriteAllText(ScriptOptionProfiles.OptionsFile(picked), "Options:who=Picked\n");
+        ScriptLoaderViewModel loader = await NewLoader();
+        _client.LaunchedAs = "alice";
+        _client.LoggedInAs = null;
+        await UiThread.Run(() =>
+        {
+            loader.LoadScript(_farm);
+            // Disconnected, the list already shows the cached account's remembered profile
+            Assert.Equal(alice, loader.SelectedScriptProfile!.Storage);
+            loader.SelectedScriptProfile = loader.ScriptProfiles.Single(p => p.Storage == picked);
+        });
+        Assert.Equal(picked, ScriptOptionProfiles.GetSelection("alice", ScriptOptionProfiles.ScriptKey(_farm)));
+
+        // A start while still disconnected runs for the cached account too
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(picked, await _client.StorageOfRunAsync());
+
+        // The same account reconnects: the choice is kept
+        _client.LoggedInAs = "alice";
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(picked, await _client.StorageOfRunAsync());
+        Assert.Equal(picked, ScriptOptionProfiles.GetSelection("alice", ScriptOptionProfiles.ScriptKey(_farm)));
+    }
+
+    [Fact]
+    public async Task Loader_choice_made_while_disconnected_is_not_given_to_another_account()
+    {
+        string bob = Remember("bob", _farm, "Bob's");
+        string picked = ScriptOptionProfiles.Create(ScriptOptionProfiles.ScriptKey(_farm), "Picked")!.Storage;
+        File.WriteAllText(ScriptOptionProfiles.OptionsFile(picked), "Options:who=Picked\n");
+        ScriptLoaderViewModel loader = await NewLoader();
+        _client.LaunchedAs = "alice";
+        _client.LoggedInAs = null;
+        await UiThread.Run(() =>
+        {
+            loader.LoadScript(_farm);
+            loader.SelectedScriptProfile = loader.ScriptProfiles.Single(p => p.Storage == picked);
+        });
+
+        // Another account logs in by hand on this client: it starts with its own remembered profile
+        _client.LoggedInAs = "bob";
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(bob, await _client.StorageOfRunAsync());
+        Assert.Equal(bob, ScriptOptionProfiles.GetSelection("bob", ScriptOptionProfiles.ScriptKey(_farm)));
+        Assert.Equal(picked, ScriptOptionProfiles.GetSelection("alice", ScriptOptionProfiles.ScriptKey(_farm)));
+
+        // and the cached account, back later, still has its own choice rather than bob's
+        _client.LoggedInAs = "alice";
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(picked, await _client.StorageOfRunAsync());
+    }
+
+    [Fact]
     public async Task Loader_uses_the_launchers_profile_for_its_script_only()
     {
         string alice = Remember("alice", _farm, "Alice's"), other = Remember("alice", _other, "Other");

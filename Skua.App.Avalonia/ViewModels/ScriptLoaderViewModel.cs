@@ -259,10 +259,10 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
     public bool CanChangeScriptProfile => SelectedScriptProfile is { Storage.Length: > 0 };
 
     private bool _applyingProfileSelection;
-    // Set once the profile is picked by hand after loading the script: for which script, and by the account logged in
-    // then (null before login). It is used only by that same account (or, for null, only while logged out); otherwise
-    // starting re-reads the account's remembered profile, so a script loaded before login still gets that account's
-    // choice.
+    // Set once the profile is picked by hand after loading the script: for which script, and for the client's account
+    // then (see CurrentUsername; null when no account was known yet). It is used only by that same account (or, for
+    // null, only while still no account is known); otherwise starting re-reads the account's remembered profile, so a
+    // script loaded before login still gets that account's choice.
     private sealed record ManualChoice(string ScriptPath, string? Account);
     private ManualChoice? _manualChoice;
     // A profile the launcher chose for the next start of a script (the Manager's --script-options-profile; null
@@ -360,7 +360,8 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         }
 
         // A choice made for another script or by another account is neither used nor remembered for this one. One made
-        // before login belongs to no account: the account that logs in starts with its own remembered profile.
+        // while no account was known belongs to no account: the account that logs in starts with its own remembered
+        // profile.
         if (_manualChoice is { } choice
             && string.Equals(choice.ScriptPath, ScriptManager.LoadedScript, StringComparison.OrdinalIgnoreCase)
             && string.Equals(choice.Account, username, StringComparison.OrdinalIgnoreCase))
@@ -376,7 +377,7 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         }
 
         _manualChoice = null;
-        // Logged out: the profile shown, if it is this script's
+        // No account known (logged out, and not launched with an account): the profile shown, if it is this script's
         if (username is null)
             return CheckedSelectedStorage(out _);
         RefreshScriptProfiles(ScriptOptionProfiles.GetSelection(username, ScriptKey));
@@ -540,12 +541,14 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         return name;
     }
 
+    // The account a start runs for, the same one ScriptManager reads: the one logged in or, while disconnected, the
+    // account the client was launched with and reconnects as. A choice made while disconnected is that account's, and
+    // still only that account's: another account that logs in by hand doesn't match it.
     private static string? CurrentUsername()
     {
         try
         {
-            IScriptPlayer? player = Ioc.Default.GetService<IScriptPlayer>();
-            return player is { LoggedIn: true } && !string.IsNullOrWhiteSpace(player.Username) ? player.Username : null;
+            return Ioc.Default.GetService<IScriptOptionProfileResolver>()?.CurrentAccount;
         }
         catch
         {
