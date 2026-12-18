@@ -12,7 +12,7 @@ using System.Diagnostics;
 
 namespace Skua.Core.Scripts;
 
-public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
+public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
 {
     private CancellationTokenSource? ScriptInterfaceCTS;
     private readonly Thread ScriptInterfaceThread;
@@ -599,11 +599,17 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                                 Messenger.Send<RunToAreaMessage, int>(new(zone), (int)MessageChannels.GameEvents);
                             break;
 
+                        case "loadInventoryBig":
+                            // The game prints "Character load complete" for this packet.
+                            OnCharacterLoadedForHouse();
+                            break;
+
                         case "moveToArea":
                             Stats.GetSpace();
                             Messenger.Send<MapChangedMessage, int>(new(Convert.ToString(data.strMapName)), (int)MessageChannels.GameEvents);
                             Map.FilePath = Convert.ToString(data.strMapFileName);
                             Map.LastMap = Convert.ToString(data.strMapName);
+                            OnMapJoinedForHouse(Convert.ToString(data.strMapName));
                             break;
 
                         case "ct":
@@ -761,6 +767,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                             Options.CustomGuild = string.Empty;
                             Servers.IsIntentionalLogout = false;
                             _waitForLogin = false;
+                            ArmHouseAfterLogin();
                             Messenger.Send<LoginMessage, int>(new(Convert.ToString(data[4])), (int)MessageChannels.GameEvents);
                             break;
 
@@ -957,7 +964,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                 bool relogged = await Servers.EnsureRelogin(reloginCts.Token);
                 reloginCts.Token.ThrowIfCancellationRequested();
                 if (startScript && relogged)
-                    await Ioc.Default.GetService<IScriptManager>()!.StartScript();
+                    await Ioc.Default.GetService<IScriptManager>()!.StartScriptWithLastOptions();
                 else if (startScript && !relogged)
                     Log("Skipping script restart because re-login did not succeed.");
                 Log($"Re-login was {(relogged ? "successful" : "cancelled or unsuccessful")}.");

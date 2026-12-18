@@ -451,6 +451,10 @@ public class ManagerSettings
     [JsonPropertyName("AutoStartScript")]
     public bool AutoStartScript { get; set; } = false;
 
+    /// <summary>Options profile of the auto-start script: "default" (the script's own options) or a profile's storage.</summary>
+    [JsonPropertyName("AutoStartScriptProfile")]
+    public string AutoStartScriptProfile { get; set; } = "default";
+
     [JsonPropertyName("SchedulerAutoStart")]
     public bool SchedulerAutoStart { get; set; } = true;
 

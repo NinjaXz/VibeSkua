@@ -2806,7 +2806,7 @@ public class RemoteControlService : IRemoteControlService
         manager.SilentConfig = true;
         try
         {
-            Exception? startEx = await manager.StartScript().ConfigureAwait(false);
+            Exception? startEx = await manager.StartScriptWithAccountOptions().ConfigureAwait(false);
             if (startEx != null)
             {
                 return RemoteActionResult.Fail($"Script failed to start: {startEx.Message}");

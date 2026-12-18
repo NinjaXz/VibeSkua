@@ -18,7 +18,9 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         Lazy<IScriptWait> wait,
         Lazy<IScriptOption> options,
         Lazy<IScriptPlayer> player,
-        Lazy<IScriptInventory> inventory)
+        Lazy<IScriptInventory> inventory,
+        Lazy<IScriptBank> bank,
+        Lazy<IScriptTempInv> tempInv)
     {
         _lazySend = send;
         _lazyWait = wait;
@@ -27,12 +29,11 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         _lazyPlayer = player;
         _lazyFlash = flash;
         _lazyInventory = inventory;
+        _lazyBank = bank;
+        _lazyTempInv = tempInv;
 
         StrongReferenceMessenger.Default.Register<ScriptDrop, ItemDroppedMessage, int>(this, (int)MessageChannels.GameEvents, AddDrop);
         StrongReferenceMessenger.Default.Register<ScriptDrop, DropPickupResultMessage, int>(this, (int)MessageChannels.GameEvents, PickupResult);
-        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemSoldMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._refusedIDs.Clear());
-        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemBoughtMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._refusedIDs.Clear());
-        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemAddedToBankMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._refusedIDs.Clear());
         StrongReferenceMessenger.Default.Register<ScriptDrop, LogoutMessage, int>(this, (int)MessageChannels.GameEvents, ClearDrops);
         StrongReferenceMessenger.Default.Register<ScriptDrop, ScriptStoppedMessage, int>(this, (int)MessageChannels.ScriptStatus, ScriptStopped);
         Messenger.Register<ScriptDrop, PropertyChangedMessage<bool>>(this, OptionsChanged);
@@ -54,6 +55,10 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     private IScriptPlayer Player => _lazyPlayer.Value;
     private IFlashUtil Flash => _lazyFlash.Value;
     private IScriptInventory Inventory => _lazyInventory.Value;
+    private readonly Lazy<IScriptBank> _lazyBank;
+    private readonly Lazy<IScriptTempInv> _lazyTempInv;
+    private IScriptBank Bank => _lazyBank.Value;
+    private IScriptTempInv TempInv => _lazyTempInv.Value;
 
     private readonly PeriodicTimer _timerDrops;
     private Task? _taskDrops;
@@ -70,8 +75,9 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     public IEnumerable<string> ToPickup => _toPickup.Items;
     private readonly SynchronizedList<int> _toPickupIDs = new();
     public IEnumerable<int> ToPickupIDs => _toPickupIDs.Items;
-    // Refused drop IDs, with the free slots at the time of the refusal.
-    private readonly ConcurrentDictionary<int, (int Bag, int Misc)> _refusedIDs = new();
+    // Refused drop IDs, with the free slots and the quantity held (inventory + bank + temp) at the time of the refusal.
+    private readonly ConcurrentDictionary<int, Refusal> _refusedIDs = new();
+    private readonly record struct Refusal(int Bag, int Misc, int Held);
     // Set only on the automatic loop, so its pickups stop waiting as soon as it is cancelled.
     private readonly AsyncLocal<CancellationToken?> _loopToken = new();
     private readonly SynchronizedList<ItemBase> _currentDropInfos = new();
@@ -103,13 +109,9 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         _loopToken.Value?.ThrowIfCancellationRequested();
         if (!drop.Temp && !Inventory.HasSpaceFor(drop))
             return false;
-        // The automatic loop only re-sends a refused drop once a slot has freed up; an explicit pickup always retries.
-        if (_loopToken.Value is not null && _refusedIDs.TryGetValue(drop.ID, out (int Bag, int Misc) refused))
-        {
-            (int bag, int misc) = FreeSlots();
-            if (bag <= refused.Bag && misc <= refused.Misc)
-                return false;
-        }
+        // The automatic loop does not re-send a refused drop until something that caused the refusal changed; an explicit pickup always retries.
+        if (_loopToken.Value is not null && _refusedIDs.TryGetValue(drop.ID, out Refusal refused) && !CanRetry(drop.ID, refused))
+            return false;
 
         _refusedIDs.TryRemove(drop.ID, out _);
         Send.Packet($"%xt%zm%getDrop%{Map.RoomID}%{drop.ID}%");
@@ -117,6 +119,29 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     }
 
     private (int Bag, int Misc) FreeSlots() => (Inventory.FreeSlots, Inventory.MiscFreeSlots);
+
+    // Already held when refused: "Item already in your Bank" or a full stack. A freed slot changes neither, so wait until
+    // the held quantity moves (unbanked, used, sold). Not held: the bag was full, so a freed slot is worth a retry.
+    private bool CanRetry(int id, Refusal refused)
+    {
+        if (Held(id) != refused.Held)
+            return true;
+        if (refused.Held > 0)
+            return false;
+        (int bag, int misc) = FreeSlots();
+        return bag > refused.Bag || misc > refused.Misc;
+    }
+
+    private Refusal NewRefusal(int id)
+    {
+        (int bag, int misc) = FreeSlots();
+        return new(bag, misc, Held(id));
+    }
+
+    private int Held(int id) =>
+        (Inventory.Items?.Find(i => i.ID == id)?.Quantity ?? 0)
+        + (Bank.Items?.Find(i => i.ID == id)?.Quantity ?? 0)
+        + (TempInv.Items?.Find(i => i.ID == id)?.Quantity ?? 0);
 
     private void PickupEach(IEnumerable<ItemBase> drops)
     {
@@ -363,7 +388,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     {
         if (!message.Success)
         {
-            recipient._refusedIDs[message.ItemID] = recipient.FreeSlots();
+            recipient._refusedIDs[message.ItemID] = recipient.NewRefusal(message.ItemID);
             return;
         }
 

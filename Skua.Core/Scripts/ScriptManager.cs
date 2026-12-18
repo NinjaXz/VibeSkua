@@ -201,11 +201,83 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
     public string? OverrideStorage { get; set; }
     public bool SilentConfig { get; set; }
 
+    // What a run was started with. Immutable and replaced as a whole under _threadLock, so a reader never sees the
+    // script of one start with the options of another.
+    private sealed record RunOptions(string ScriptPath, string? Account, string? Storage);
+
+    // Set once a start has its script thread running and kept after the run ends, so a restart or re-login reuses its
+    // options instead of falling back to the default ones.
+    private RunOptions? _lastRun;
+
+    private RunOptions? LastRun
+    {
+        get { lock (_threadLock) return _lastRun; }
+    }
+
+    public string? RunOverrideStorage => LastRun?.Storage;
+
     public CancellationTokenSource? ScriptCts { get; private set; }
 
     public bool ShouldExit => ScriptCts?.IsCancellationRequested ?? false;
 
-    public async Task<Exception?> StartScript()
+    // Every start reads the shared LoadedScript, OverrideStorage and SilentConfig once, before its first await, and
+    // only uses those values: callers (scheduler, remote control) set and clear them around their own work, so they
+    // may belong to another task by the time this start builds its options.
+    public Task<Exception?> StartScript() => StartScriptAsync(new(LoadedScript, CurrentAccount(), OverrideStorage), SilentConfig);
+
+    public Task<Exception?> StartScriptWithAccountOptions()
+    {
+        string scriptPath = LoadedScript;
+        RunOptions run = new(scriptPath, CurrentAccount(), OverrideStorage ?? AccountStorage(scriptPath));
+        LogOptionsForStart(run);
+        return StartScriptAsync(run, SilentConfig);
+    }
+
+    public Task<Exception?> StartScriptWithLastOptions()
+    {
+        string scriptPath = LoadedScript;
+        string? account = CurrentAccount();
+        RunOptions? last = LastRun;
+        // The last run's options are only reused for its own script and account: another script may have been loaded
+        // since, or another account logged in. An account that isn't known (logged out) says nothing either way.
+        bool sameRun = last is not null
+            && string.Equals(last.ScriptPath, scriptPath, StringComparison.OrdinalIgnoreCase)
+            && (last.Account is null || account is null || string.Equals(last.Account, account, StringComparison.OrdinalIgnoreCase));
+        string? storage = sameRun ? UsableStorage(scriptPath, last!.Storage) : OverrideStorage ?? AccountStorage(scriptPath);
+        RunOptions run = new(scriptPath, account ?? (sameRun ? last!.Account : null), storage);
+        LogOptionsForStart(run);
+        // Restarts happen on their own (re-login, watchdog): an options window would wait for someone who isn't there.
+        return StartScriptAsync(run, silentConfig: true);
+    }
+
+    private static IScriptOptionProfileResolver? ProfileResolver => Ioc.Default.GetService<IScriptOptionProfileResolver>();
+
+    private static string? CurrentAccount() => ProfileResolver?.CurrentAccount;
+
+    private static string? AccountStorage(string scriptPath) => ProfileResolver?.GetStorage(scriptPath);
+
+    // A profile deleted since the last run, or that can't be checked now, falls back to the script's Default options.
+    private string? UsableStorage(string scriptPath, string? storage)
+    {
+        if (storage is null || ProfileResolver is not { } resolver)
+            return storage;
+        bool? usable = resolver.CanUse(scriptPath, storage);
+        if (usable == true)
+            return storage;
+        _logger.ScriptLog($"[Options] The options profile of the last run ({storage}) {(usable is null ? "could not be checked" : "no longer exists")}.");
+        return null;
+    }
+
+    // Says in the Script log which options a start outside the Script Loader uses, as the loader does for its own.
+    private void LogOptionsForStart(RunOptions run)
+    {
+        if (ScriptRunning)
+            return;
+        string? name = run.Storage is null ? null : ProfileResolver?.GetName(run.ScriptPath, run.Storage) ?? run.Storage;
+        _logger.ScriptLog(name is null ? "[Options] Using the Default options." : $"[Options] Using profile \"{name}\".");
+    }
+
+    private async Task<Exception?> StartScriptAsync(RunOptions run, bool silentConfig)
     {
         lock (_threadLock)
         {
@@ -226,10 +298,6 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
         bool startAnnounced = false;
 
-        // Read before the first await: callers (scheduler, Army Queue) set and clear OverrideStorage around their
-        // own work, so it may belong to another task by the time this start builds its options.
-        string? overrideStorage = OverrideStorage;
-
         using IDiagnosticActivity startActivity = _diagnostics.BeginActivity("Script", "Start", scriptCorrelationId);
 
         try
@@ -238,12 +306,12 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
             UnloadPreviousScript();
 
-            string scriptContent = File.ReadAllText(LoadedScript);
+            string scriptContent = File.ReadAllText(run.ScriptPath);
             object? script = await Task.Run(() => Compile(scriptContent));
 
             // Use this start's own container throughout: Config is shared and another configuration task (e.g. the
             // Army Queue) can replace it while this start awaits.
-            IScriptOptionContainer? config = BuildScriptConfig(script, overrideStorage);
+            IScriptOptionContainer? config = BuildScriptConfig(script, run.Storage);
             if (config is not null)
                 Config = config;
 
@@ -260,7 +328,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
             if (needsConfig || hasResets)
             {
-                if (!SilentConfig)
+                if (!silentConfig)
                     await Task.Run(() => config!.Configure());
                 else if (hasResets)
                 {
@@ -401,6 +469,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             {
                 _currentScriptThread = scriptThread;
                 scriptThread.Start();
+                _lastRun = run;
             }
 
             return null;
@@ -411,6 +480,10 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             ResetPauseState(stopping: true);
             lock (_threadLock)
             {
+                // A failed restart keeps the last run's options for the next try. Any other failed start drops them:
+                // they are not what the user last asked for, so a later restart resolves its options again.
+                if (_lastRun != run)
+                    _lastRun = null;
                 ScriptRunning = false;
                 _scriptRunId = null;
             }
@@ -428,7 +501,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         await Task.Run(async () =>
         {
             await Task.Delay(5000);
-            await StartScript();
+            await StartScriptWithLastOptions();
         });
     }
 
@@ -1426,6 +1499,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
     public void SetLoadedScript(string path)
     {
+        // An override belongs to the script it was set for; it must not reach the next one loaded.
+        if (!string.Equals(LoadedScript, path, StringComparison.OrdinalIgnoreCase))
+            OverrideStorage = null;
         LoadedScript = path;
     }
 
