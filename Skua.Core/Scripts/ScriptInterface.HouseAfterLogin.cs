@@ -8,8 +8,15 @@ public partial class ScriptInterface
     internal static readonly string[] PublicSpawnMaps = { "battleon", "oaklore", "bludrutbrawl" };
 
     private volatile bool _houseAfterLogin;
+    private volatile bool _characterLoaded;
 
-    private void ArmHouseAfterLogin() => _houseAfterLogin = true;
+    private void ArmHouseAfterLogin()
+    {
+        _characterLoaded = false;
+        _houseAfterLogin = true;
+    }
+
+    private void OnCharacterLoadedForHouse() => _characterLoaded = true;
 
     private void OnMapJoinedForHouse(string? mapName)
     {
@@ -24,23 +31,24 @@ public partial class ScriptInterface
         {
             try
             {
-                // The character load completes after the map join: wait for it before moving.
-                for (int i = 0; i < 60 && !Player.Playing; i++)
-                    await Task.Delay(250);
-                if (!Player.Playing || !OnMap(spawn))
+                // The character load (loadInventoryBig, "Character load complete") comes right after the map
+                // join: move the moment it arrives. Player.Playing is only a fallback, it turns true seconds later.
+                for (int i = 0; i < 300 && !_characterLoaded && !Player.Playing; i++)
+                    await Task.Delay(50);
+                if (!(_characterLoaded || Player.Playing) || !OnMap(spawn))
                     return;
 
                 string user = Player.Username;
-                _logger.ScriptLog("[Login] Character loaded on a public map: going to the house.");
+                _logger.ScriptLog($"[{DateTime.Now:HH:mm:ss.fff}] [Login] Character loaded on {spawn}: going to the house.");
                 Send.Packet($"%xt%zm%house%1%{user}%");
                 for (int i = 0; i < 40 && OnMap(spawn); i++)
                     await Task.Delay(250);
 
                 // No house (or the server ignored it): a private whitemap room instead, as CoreBots does.
-                if (Player.Playing && OnMap(spawn))
+                if (OnMap(spawn))
                 {
                     int room = Random.Shared.Next(10000, 99999);
-                    _logger.ScriptLog($"[Login] The house did not load: going to a private room (whitemap-{room}).");
+                    _logger.ScriptLog($"[{DateTime.Now:HH:mm:ss.fff}] [Login] The house did not load: going to a private room (whitemap-{room}).");
                     Send.Packet($"%xt%zm%cmd%1%tfer%{user}%whitemap-{room}%");
                 }
             }

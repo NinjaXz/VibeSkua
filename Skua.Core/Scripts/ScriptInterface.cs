@@ -599,6 +599,11 @@ public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager
                                 Messenger.Send<RunToAreaMessage, int>(new(zone), (int)MessageChannels.GameEvents);
                             break;
 
+                        case "loadInventoryBig":
+                            // The game prints "Character load complete" for this packet.
+                            OnCharacterLoadedForHouse();
+                            break;
+
                         case "moveToArea":
                             Stats.GetSpace();
                             Messenger.Send<MapChangedMessage, int>(new(Convert.ToString(data.strMapName)), (int)MessageChannels.GameEvents);
