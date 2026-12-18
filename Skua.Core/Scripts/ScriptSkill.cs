@@ -239,14 +239,17 @@ public partial class ScriptSkill : IScriptSkill
                 Combat.StopAttacking = false;
             }
 
-            if (!Player.Alive)
+            // Each of these reads is a Flash call that waits for the game's thread: read every state once per tick
+            // (Alive was read twice and Loaded/Playing up to twice, ~100 Flash calls a second in combat).
+            bool alive = Player.Alive;
+            if (!alive)
             {
                 _provider?.OnPlayerDeath();
             }
 
             // if the player has target or bot attack without target option is on
             // then activate the skills
-            if ((Options.AttackWithoutTarget && Player is { Loaded: true, Playing: true }) || Player is { HasTarget: true, Loaded: true, Playing: true })
+            if (alive && (Options.AttackWithoutTarget || Player.HasTarget) && Player.LoggedIn && IsLoadedCached())
             {
                 _Poll(token);
             }
@@ -260,12 +263,27 @@ public partial class ScriptSkill : IScriptSkill
         }
     }
 
+    private long _loadedUntil;
+
+    // Player.Loaded is three Flash calls and stays true while farming: once true, it is trusted for 300 ms.
+    private bool IsLoadedCached()
+    {
+        long now = Environment.TickCount64;
+        if (now < _loadedUntil)
+            return true;
+        if (!Player.Loaded)
+            return false;
+        _loadedUntil = now + 300;
+        return true;
+    }
+
     private void _Poll(CancellationToken token)
     {
         // if the current player has skills and the current class rank is different from the last rank
         // then update the skills since classes will enable a certain skill base on the rank
         // Also refresh if _playerSkills is null
-        if (Player.CurrentClassRank > _lastRank || _playerSkills is null)
+        int rank = Player.CurrentClassRank;
+        if (rank > _lastRank || _playerSkills is null)
         {
             // Update the player skills skills
             SkillInfo[]? playerSkills = Player.Skills;
@@ -287,7 +305,7 @@ public partial class ScriptSkill : IScriptSkill
         }
 
         // Store the last rank if the player is ranking up
-        _lastRank = Player.CurrentClassRank;
+        _lastRank = rank;
         if (token.IsCancellationRequested)
             return;
 

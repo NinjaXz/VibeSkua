@@ -14,6 +14,7 @@ using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.AppStartup;
+using Skua.Core.Services;
 using Skua.Shared.Avalonia.ViewModels;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
@@ -119,7 +120,9 @@ public partial class TabbedHostWindow : Window
     public static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -247,7 +250,7 @@ public partial class TabbedHostWindow : Window
         public string? Username { get; set; }
         public Action<bool>? LaunchCompletion { get; set; }
         public FileStream? AccountReservation { get; set; }
-        public bool IsThrottled { get; set; } = false;
+        public bool IsThrottled { get; set; }
         public bool IsCustomNamed { get; set; } = false;
     }
 
@@ -593,6 +596,7 @@ public partial class TabbedHostWindow : Window
 
                     foreach (var (pid, location) in locations)
                         RecordClientLocation(pid, location);
+                    ThrottleBackgroundTabs(locations.Select(entry => entry.Pid).ToHashSet());
 
                     foreach (var (tab, username) in updates)
                     {
@@ -1168,20 +1172,21 @@ public partial class TabbedHostWindow : Window
             {
                 if (info.ChildHwnd != IntPtr.Zero)
                 {
-                    IntPtr res = SendMessage(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero);
-                    if (res.ToInt32() == 0)
+                    // With a limit: one client that stopped answering must not freeze the whole window.
+                    IntPtr answered = SendMessageTimeout(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
+                    if (answered == IntPtr.Zero || loggedIn.ToInt32() == 0)
                         notLoggedInCount++;
                 }
             }
 
             if (notLoggedInCount > 0)
             {
-                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in. Please log them in first.", "Army Scheduler Error");
+                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in or not responding. Please log them in first.", "Army Scheduler Error");
                 return;
             }
 
             string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
-            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name }).ToList();
+            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name, OptionsProfile = x.OptionsProfile }).ToList();
             System.IO.File.WriteAllText(tempFile, System.Text.Json.JsonSerializer.Serialize(data));
 
             foreach (var info in _tabs.Values)
@@ -1501,22 +1506,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string hostInstanceId = Guid.NewGuid().ToString("N");
-            string executablePath = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(executablePath))
-                throw new InvalidOperationException("Could not locate the VibeSkua executable.");
-
-            ProcessStartInfo startInfo = new();
-            if (executablePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase)
-                || executablePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                startInfo.FileName = executablePath;
-                startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                startInfo.FileName = executablePath;
-            }
-
+            ProcessStartInfo startInfo = Skua.Core.ClientLauncher.CreateWindowStart();
             startInfo.ArgumentList.Add("--host-instance");
             startInfo.ArgumentList.Add(hostInstanceId);
             foreach (string argument in launchArguments[0])
@@ -3278,6 +3268,107 @@ public partial class TabbedHostWindow : Window
         }
     }
 
+    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
+
+    // Asks every client of this window (not other host windows) to write its Script log to one new folder. Each tab
+    // is numbered by its position in this window's tab strip, which names its file ("<Script>-P<n>.txt").
+    private async void MenuItem_SaveAllLogs_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+
+        // Clients and their tab positions; read again after the folder picker, since tabs can move while it is open.
+        List<(IntPtr Hwnd, int Position, Process Process)> CollectTargets()
+        {
+            List<(IntPtr Hwnd, int Position, Process Process)> found = new();
+            int position = 0;
+            foreach (TabItem tab in InstancesTabControl.Items.OfType<TabItem>())
+            {
+                if (!_tabs.TryGetValue(tab, out TabInfo? info))
+                    continue;
+                position++;
+                if (info.ChildHwnd != IntPtr.Zero && info.Process is { } process && IsRunning(process))
+                    found.Add((info.ChildHwnd, position, process));
+            }
+            return found;
+        }
+
+        int? token = null;
+        if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
+        try
+        {
+            if (CollectTargets().Count == 0)
+            {
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
+            }
+
+            var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
+            {
+                Title = "Choose where to save the logs",
+                AllowMultiple = false
+            });
+            var pickedFolder = folders.FirstOrDefault();
+            if (pickedFolder is null)
+                return;
+            string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
+            if (string.IsNullOrWhiteSpace(baseFolder))
+                return;
+
+            var clients = CollectTargets();
+            if (clients.Count == 0)
+            {
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
+            }
+
+            string exportFolder = ScriptLogExport.CreateExportFolder(baseFolder);
+            token = ScriptLogExport.CreateRequest(exportFolder);
+
+            List<ScriptLogExport.Target> targets = new();
+            foreach (var (hwnd, position, process) in clients)
+            {
+                // A client whose window is gone can't answer, so it isn't waited for.
+                bool asked = PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(position), new IntPtr(token.Value));
+                targets.Add(new ScriptLogExport.Target(position, () => asked && IsRunning(process)));
+            }
+
+            ScriptLogExport.Result export = await ScriptLogExport.WaitAsync(exportFolder, targets, TimeSpan.FromSeconds(10));
+            // Before the message box, which stays open until the user answers: no client may start a log after this.
+            ScriptLogExport.DeleteRequest(token.Value);
+            token = null;
+
+            string message = export.IsComplete
+                ? $"Saved the Script logs of {export.Saved} client(s) to:\r\n{exportFolder}"
+                : $"Saved {export.Saved} of {export.Total} Script logs to:\r\n{exportFolder}\r\n\r\nThe other clients were closed, failed to save or did not answer in time.";
+            DialogResult result = dialogService.ShowMessageBox(message, "Save All Logs", "Open Folder", "OK");
+            if (result.Text == "Open Folder")
+                Process.Start(new ProcessStartInfo { FileName = exportFolder, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            dialogService.ShowMessageBox($"Could not save the logs:\r\n{ex.Message}", "Save All Logs");
+        }
+        finally
+        {
+            if (token is not null)
+                ScriptLogExport.DeleteRequest(token.Value);
+            if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
+        }
+    }
+
+    // A tab closed meanwhile disposes its Process, whose HasExited then throws.
+    private static bool IsRunning(Process process)
+    {
+        try
+        {
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
     private void UpdateGridViewBorderColor()
     {
         if (_isGridViewEnabled)
@@ -3429,6 +3520,41 @@ public partial class TabbedHostWindow : Window
         }, DispatcherPriority.Render);
     }
 
+    private static void SetThrottled(TabInfo info, bool throttled)
+    {
+        if (info.IsThrottled == throttled)
+            return;
+
+        info.IsThrottled = throttled;
+        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(throttled ? 1 : 0), IntPtr.Zero);
+    }
+
+    private static void HideTab(TabInfo info)
+    {
+        SetThrottled(info, true);
+
+        // Keep inactive tabs hidden instead of moving them off-screen with an async
+        // SWP_SHOWWINDOW request that could race with tray hide/show.
+        ShowWindow(info.ChildHwnd, SW_HIDE);
+    }
+
+    /// <summary>
+    /// Throttles the playing tabs behind the selected one. Selecting a tab throttles the others, but a tab opened in
+    /// the background may never see that happen: it kept drawing off-screen at full speed. It waits for the account to
+    /// be in a map so the login and loading screens run as before.
+    /// </summary>
+    private void ThrottleBackgroundTabs(HashSet<int> playingPids)
+    {
+        if (_isGridViewEnabled || WindowState == WindowState.Minimized || !IsVisible || InstancesTabControl.SelectedItem is not TabItem selected)
+            return;
+
+        foreach ((TabItem tab, TabInfo info) in _tabs)
+        {
+            if (tab != selected && !info.IsThrottled && info.ChildHwnd != IntPtr.Zero && info.Process is { } process && playingPids.Contains(process.Id))
+                HideTab(info);
+        }
+    }
+
     private void DoReposition()
     {
         if (!IsLoaded || _isClosing || _isDraggingWindow) return;
@@ -3540,11 +3666,7 @@ public partial class TabbedHostWindow : Window
                     });
                     SetWindowPos(activeWindows[i].ChildHwnd, IntPtr.Zero, x + c * cellW, y + r * cellH, cellW, cellH, baseFlags);
                     ShowWindow(activeWindows[i].ChildHwnd, SW_SHOW);
-                    if (activeWindows[i].IsThrottled)
-                    {
-                        activeWindows[i].IsThrottled = false;
-                        PostMessage(activeWindows[i].ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    SetThrottled(activeWindows[i], false);
                 }
                 _lastGridViewState = true;
                 _lastActiveHwnd = IntPtr.Zero;
@@ -3584,11 +3706,8 @@ public partial class TabbedHostWindow : Window
                 {
                     SetWindowPos(activeChildHwnd, IntPtr.Zero, x, y, w, h, baseFlags);
                     ShowWindow(activeChildHwnd, SW_SHOW);
-                    if (activeInfo != null && activeInfo.IsThrottled)
-                    {
-                        activeInfo.IsThrottled = false;
-                        PostMessage(activeChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    if (activeInfo != null)
+                        SetThrottled(activeInfo, false);
                 }
 
                 foreach (var kvp in _tabs)
@@ -3598,15 +3717,7 @@ public partial class TabbedHostWindow : Window
                     TabInfo info = kvp.Value;
                     if (info.ChildHwnd == IntPtr.Zero) continue;
 
-                    if (!info.IsThrottled)
-                    {
-                        info.IsThrottled = true;
-                        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(1), IntPtr.Zero);
-                    }
-
-                    // Keep inactive tabs hidden instead of moving them off-screen with an async
-                    // SWP_SHOWWINDOW request that could race with tray hide/show.
-                    ShowWindow(info.ChildHwnd, SW_HIDE);
+                    HideTab(info);
                 }
             }
         }
@@ -3938,16 +4049,7 @@ public partial class TabbedHostWindow : Window
             }
 
             Process p = new Process();
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
-            if (exePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase) || exePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                p.StartInfo.FileName = exePath;
-                p.StartInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                p.StartInfo.FileName = exePath;
-            }
+            p.StartInfo = Skua.Core.ClientLauncher.CreateClientStart(out bool is32Bit);
             p.StartInfo.ArgumentList.Add("--embed");
             p.StartInfo.ArgumentList.Add(_hostHwnd.ToInt64().ToString());
             p.StartInfo.ArgumentList.Add("--host-pid");
@@ -3969,6 +4071,8 @@ public partial class TabbedHostWindow : Window
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (is32Bit && info.ChildHwnd == IntPtr.Zero && !_isClosing && _tabs.ContainsKey(newTab))
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
                     CompleteTabLaunch(info, false);
                     info.AccountReservation?.Dispose();
                     info.AccountReservation = null;
@@ -3985,6 +4089,8 @@ public partial class TabbedHostWindow : Window
             catch (Exception ex)
             {
                 p.Dispose();
+                if (is32Bit)
+                    Skua.Core.ClientLauncher.Report32BitStartFailure();
                 CompleteTabLaunch(info, false);
                 info.AccountReservation?.Dispose();
                 info.AccountReservation = null;
@@ -4604,10 +4710,17 @@ public partial class TabbedHostWindow : Window
             foreach (var info in _tabs.Values)
             {
                 if (info.ChildHwnd != IntPtr.Zero)
-                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, new IntPtr(1), IntPtr.Zero);
             }
         });
     }
+
+    // A queued script's options profile: null = its own queue options, "default" or a profile's storage.
+    private static string? ReadOptionsProfile(System.Text.Json.JsonElement item) =>
+        (item.TryGetProperty("OptionsProfile", out var prop) || item.TryGetProperty("optionsProfile", out prop))
+        && prop.ValueKind == System.Text.Json.JsonValueKind.String
+            ? prop.GetString()
+            : null;
 
     public void BroadcastArmyScheduler(string playlistJson)
     {
@@ -4625,6 +4738,7 @@ public partial class TabbedHostWindow : Window
                         {
                             string sPath = string.Empty;
                             string sName = string.Empty;
+                            string? sProfile = null;
                             if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                             {
                                 sPath = el.GetString() ?? string.Empty;
@@ -4635,6 +4749,7 @@ public partial class TabbedHostWindow : Window
                                     sPath = pProp.GetString() ?? string.Empty;
                                 if (el.TryGetProperty("Name", out var nProp) || el.TryGetProperty("name", out nProp))
                                     sName = nProp.GetString() ?? string.Empty;
+                                sProfile = ReadOptionsProfile(el);
                             }
 
                             if (!string.IsNullOrWhiteSpace(sPath))
@@ -4645,7 +4760,8 @@ public partial class TabbedHostWindow : Window
                                 {
                                     Path = sPath,
                                     Name = sName,
-                                    Id = Guid.NewGuid()
+                                    Id = Guid.NewGuid(),
+                                    OptionsProfile = sProfile
                                 });
                             }
                         }

@@ -89,4 +89,51 @@
         </None>
     </ItemGroup>
 
+    <!-- x86\VibeSkua.exe starts the same VibeSkua.dll as a 32-bit process, which the clients inside a window use to
+         need less memory (see ClientLauncher). The clients run as 64-bit processes when it is missing. -->
+    <UsingTask TaskName="SetLargeAddressAware" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+        <ParameterGroup>
+            <Path ParameterType="System.String" Required="true" />
+        </ParameterGroup>
+        <Task>
+            <Code Type="Fragment" Language="cs"><![CDATA[
+                // Lets the 32-bit process use 4 GB of addresses instead of 2 GB
+                using (var file = System.IO.File.Open(Path, System.IO.FileMode.Open))
+                using (var reader = new System.IO.BinaryReader(file))
+                using (var writer = new System.IO.BinaryWriter(file))
+                {
+                    file.Position = 0x3C;
+                    long characteristics = reader.ReadInt32() + 22;
+                    file.Position = characteristics;
+                    ushort flags = reader.ReadUInt16();
+                    file.Position = characteristics;
+                    writer.Write((ushort)(flags | 0x20));
+                }
+            ]]></Code>
+        </Task>
+    </UsingTask>
+
+    <Target Name="CreateClientLauncher32" AfterTargets="Build" Condition="$([MSBuild]::IsOSPlatform('Windows')) And '$(RuntimeIdentifier)' != 'win-x86'">
+        <ItemGroup>
+            <_ClientHost32 Include="$(NetCoreTargetingPackRoot)\Microsoft.NETCore.App.Host.win-x86\$(BundledNETCoreAppPackageVersion)\runtimes\win-x86\native\apphost.exe" />
+            <_ClientHost32 Include="$(NuGetPackageRoot)microsoft.netcore.app.host.win-x86\$(BundledNETCoreAppPackageVersion)\runtimes\win-x86\native\apphost.exe" />
+            <_ClientHost32Found Include="@(_ClientHost32)" Condition="Exists('%(FullPath)')" />
+        </ItemGroup>
+        <PropertyGroup>
+            <ClientLauncher32Path>$(OutDir)x86\VibeSkua.exe</ClientLauncher32Path>
+            <_ClientHost32Path>%(_ClientHost32Found.FullPath)</_ClientHost32Path>
+        </PropertyGroup>
+        <Warning Condition="'$(_ClientHost32Path)' == ''" Text="The 32-bit .NET launcher was not found, so the clients will run as 64-bit processes and use more memory." />
+        <MakeDir Condition="'$(_ClientHost32Path)' != ''" Directories="$(OutDir)x86" />
+        <CreateAppHost Condition="'$(_ClientHost32Path)' != ''"
+                       AppHostSourcePath="$(_ClientHost32Path)"
+                       AppHostDestinationPath="$(ClientLauncher32Path)"
+                       AppBinaryName="..\VibeSkua.dll"
+                       IntermediateAssembly="@(IntermediateAssembly->'%(FullPath)')"
+                       WindowsGraphicalUserInterface="true"
+                       Retries="$(CopyRetryCount)"
+                       RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
+        <SetLargeAddressAware Condition="'$(_ClientHost32Path)' != ''" Path="$(ClientLauncher32Path)" />
+    </Target>
+
 </Project>

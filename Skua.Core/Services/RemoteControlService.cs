@@ -2806,7 +2806,7 @@ public class RemoteControlService : IRemoteControlService
         manager.SilentConfig = true;
         try
         {
-            Exception? startEx = await manager.StartScript().ConfigureAwait(false);
+            Exception? startEx = await manager.StartScriptWithAccountOptions().ConfigureAwait(false);
             if (startEx != null)
             {
                 return RemoteActionResult.Fail($"Script failed to start: {startEx.Message}");
@@ -2946,17 +2946,7 @@ public class RemoteControlService : IRemoteControlService
             }
             string srv = !string.IsNullOrEmpty(server) ? server : (_settingsService.Get("LastServer", "Twilly") ?? "Twilly");
 
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
-            ProcessStartInfo psi = new ProcessStartInfo();
-            if (exePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase) || exePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                psi.FileName = exePath;
-                psi.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                psi.FileName = exePath;
-            }
+            ProcessStartInfo psi = ClientLauncher.CreateWindowStart();
             psi.ArgumentList.Add("-u");
             psi.ArgumentList.Add(username);
             psi.ArgumentList.Add("-p");
