@@ -1,4 +1,4 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -241,6 +241,10 @@ public class ClientSettings
 
     [JsonPropertyName("ReloginWatchdog")]
     public bool ReloginWatchdog { get; set; } = true;
+
+    // Off by default: the user's graphics are never limited unless they ask for it.
+    [JsonPropertyName("ThrottleUnseenClients")]
+    public bool ThrottleUnseenClients { get; set; } = false;
 
     [JsonPropertyName("ShowUsernameInTitle")]
     public bool ShowUsernameInTitle { get; set; } = true;
