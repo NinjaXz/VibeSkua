@@ -12,7 +12,7 @@ using System.Diagnostics;
 
 namespace Skua.Core.Scripts;
 
-public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
+public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
 {
     private CancellationTokenSource? ScriptInterfaceCTS;
     private readonly Thread ScriptInterfaceThread;
@@ -604,6 +604,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                             Messenger.Send<MapChangedMessage, int>(new(Convert.ToString(data.strMapName)), (int)MessageChannels.GameEvents);
                             Map.FilePath = Convert.ToString(data.strMapFileName);
                             Map.LastMap = Convert.ToString(data.strMapName);
+                            OnMapJoinedForHouse(Convert.ToString(data.strMapName));
                             break;
 
                         case "ct":
@@ -761,6 +762,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                             Options.CustomGuild = string.Empty;
                             Servers.IsIntentionalLogout = false;
                             _waitForLogin = false;
+                            ArmHouseAfterLogin();
                             Messenger.Send<LoginMessage, int>(new(Convert.ToString(data[4])), (int)MessageChannels.GameEvents);
                             break;
 
