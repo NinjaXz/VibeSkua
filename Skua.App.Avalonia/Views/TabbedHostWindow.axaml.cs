@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -510,7 +510,6 @@ public partial class TabbedHostWindow : Window
         var titleSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         titleSyncTimer.Tick += (s, e) => SyncTabTitles();
         titleSyncTimer.Start();
-        StartUnseenWatch();
 
         GridViewBorder.PointerEntered += GridViewBorder_PointerEntered;
         GridViewBorder.PointerExited += GridViewBorder_PointerExited;
@@ -3667,8 +3666,7 @@ public partial class TabbedHostWindow : Window
                     });
                     SetWindowPos(activeWindows[i].ChildHwnd, IntPtr.Zero, x + c * cellW, y + r * cellH, cellW, cellH, baseFlags);
                     ShowWindow(activeWindows[i].ChildHwnd, SW_SHOW);
-                    if (!_unseenThrottled)
-                        SetThrottled(activeWindows[i], false);
+                    SetThrottled(activeWindows[i], false);
                 }
                 _lastGridViewState = true;
                 _lastActiveHwnd = IntPtr.Zero;
@@ -3708,7 +3706,7 @@ public partial class TabbedHostWindow : Window
                 {
                     SetWindowPos(activeChildHwnd, IntPtr.Zero, x, y, w, h, baseFlags);
                     ShowWindow(activeChildHwnd, SW_SHOW);
-                    if (activeInfo != null && !_unseenThrottled)
+                    if (activeInfo != null)
                         SetThrottled(activeInfo, false);
                 }
 
