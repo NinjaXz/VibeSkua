@@ -9,6 +9,7 @@ using Skua.Core.Models.Items;
 using Skua.Core.Threading;
 using Skua.Core.Utils;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Skua.Core.Scripts;
 
@@ -21,6 +22,10 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     private const int _timerDelay = 20;
     // The connection state costs several Flash calls, which all wait for the game's own thread.
     private const int _stateDelay = 100;
+    // Each check is a Flash call that waits for the game's own thread. Disconnects and loading screens take seconds,
+    // so these do not need to run every 100 ms (they were ~50 of a client's Flash calls per second).
+    private const int _gameStateDelay = 250;
+    private const int _connDetailDelay = 500;
     private readonly TimeLimiter _limit = new();
     private readonly ILogService _logger;
     private readonly IDialogService _dialogService;
@@ -309,7 +314,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
             {
                 sw.Restart();
 
-                _limit.LimitedRun("gameState", _stateDelay, () =>
+                _limit.LimitedRun("gameState", _gameStateDelay, () =>
                 {
                     currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
                     currentPlaying = currentInGame && Player.Alive;
@@ -400,7 +405,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                     }
                 });
 
-                _limit.LimitedRun("connDetail", 100, () => (lastConnChange, lastConnDetail) = CheckStuckonLoading(lastConnChange, lastConnDetail));
+                _limit.LimitedRun("connDetail", _connDetailDelay, () => (lastConnChange, lastConnDetail) = CheckStuckonLoading(lastConnChange, lastConnDetail));
 
                 if (Manager.ScriptRunning)
                     RunScriptHandlers();
@@ -503,19 +508,25 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     /// </summary>
     private void RunScriptHandlers()
     {
-        if (Handlers.CurrentHandlers.ToList().Count == 0)
+        // One copy per tick (it was copied twice), and the limiter key is built once per handler, not every 20 ms.
+        List<IHandler> handlers = [.. Handlers.CurrentHandlers];
+        if (handlers.Count == 0)
             return;
-        List<IHandler> rem = [];
-        foreach (IHandler handler in Handlers.CurrentHandlers.ToList())
+        List<IHandler>? rem = null;
+        foreach (IHandler handler in handlers)
         {
-            _limit.LimitedRun("handler_" + handler.Name, handler.Ticks * _timerDelay, () =>
+            string key = _handlerKeys.GetValue(handler, h => new StrongBox<string>("handler_" + h.Name)).Value!;
+            _limit.LimitedRun(key, handler.Ticks * _timerDelay, () =>
             {
                 if (!handler.Function(this))
-                    rem.Add(handler);
+                    (rem ??= []).Add(handler);
             });
         }
-        Handlers.Remove(rem);
+        if (rem is not null)
+            Handlers.Remove(rem);
     }
+
+    private readonly ConditionalWeakTable<IHandler, StrongBox<string>> _handlerKeys = new();
 
     private void HandleFlashCall(string name, object[]? args)
     {

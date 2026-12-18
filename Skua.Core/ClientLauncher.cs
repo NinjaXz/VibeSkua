@@ -29,7 +29,9 @@ public static class ClientLauncher
     [
         new("DOTNET_GCgen0size", "300000"),
         new("DOTNET_gcConcurrent", "0"),
-        new("DOTNET_GCConserveMemory", "7")
+        new("DOTNET_GCConserveMemory", "7"),
+        // Idle thread pool threads spin before they sleep: ~2.5% of a core per client in a profile, for nothing here.
+        new("DOTNET_ThreadPool_UnfairSemaphoreSpinLimit", "0")
     ];
 
     private static readonly Lazy<string?> _runtimeRoot32 = new(FindRuntimeRoot32);
