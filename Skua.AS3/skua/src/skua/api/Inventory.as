@@ -62,5 +62,81 @@ public class Inventory {
         if (outgoingJson != null && cat.poolOf(JSON.parse(outgoingJson)) == cat.poolOf(item)) freed++;
         return (!cat.isFullFor(world.myAvatar.items, item, int(world.myAvatar.objData.iBagSlots), freed)).toString();
     }
+
+    // Read-only snapshot of every place the client keeps what is equipped (inventory flags, avatar model, class name),
+    // of the item being equipped and of the avatar's load state, for the equip diagnostics. Changes nothing.
+    public static function equipState(targetId:int = 0):String {
+        var state:Object = {};
+        try {
+            var world:* = Main.instance.game.world;
+            var avatar:* = world.myAvatar;
+            state.avatar = avatar != null;
+            if (avatar == null) {
+                return JSON.stringify(state);
+            }
+            var classes:Array = [];
+            var equipped:Array = [];
+            var targets:Array = [];
+            if (avatar.items != null) {
+                for each (var item:* in avatar.items) {
+                    if (item == null) {
+                        continue;
+                    }
+                    var entry:Object = {name: String(item.sName), id: int(item.ItemID), charId: int(item.CharItemID), slot: String(item.sES), bEquip: int(item.bEquip)};
+                    if (item.sES == "ar") {
+                        classes.push(entry);
+                    } else if (int(item.bEquip) == 1) {
+                        equipped.push(entry);
+                    }
+                    if (targetId > 0 && int(item.ItemID) == targetId) {
+                        targets.push(entry);
+                    }
+                }
+            }
+            state.classes = classes;
+            state.equipped = equipped;
+            state.target = targets;
+            state.itemCount = avatar.items == null ? -1 : int(avatar.items.length);
+            var objData:* = avatar.objData;
+            state.objData = objData != null;
+            if (objData != null) {
+                state.strClassName = objData.strClassName == null ? null : String(objData.strClassName);
+                var eqp:* = objData.eqp;
+                if (eqp != null) {
+                    var model:Object = {};
+                    for (var slot:String in eqp) {
+                        var worn:* = eqp[slot];
+                        model[slot] = worn == null || worn.ItemID == null ? null : int(worn.ItemID);
+                    }
+                    state.eqp = model;
+                }
+            }
+            state.uid = field(avatar, "uid");
+            state.pMC = field(avatar, "pMC") != null;
+            state.invLoaded = field(avatar, "invLoaded");
+            state.firstLoad = field(avatar, "firstLoad");
+            state.isMyAvatar = field(avatar, "isMyAvatar");
+            var avatars:* = field(world, "avatars");
+            if (avatars != null && state.uid != null) {
+                state.sameAvatarObject = avatars[state.uid] === avatar;
+            }
+            var lock:* = field(world, "lock");
+            if (lock != null && lock.equipItem != null) {
+                state.equipLock = {ts: lock.equipItem.ts, cd: lock.equipItem.cd};
+            }
+        } catch (e:Error) {
+            state.error = e.message;
+        }
+        return JSON.stringify(state);
+    }
+
+    // A property some client builds may not have: reading a missing one on a sealed class throws.
+    private static function field(obj:*, name:String):* {
+        try {
+            return obj[name];
+        } catch (e:Error) {
+        }
+        return null;
+    }
 }
 }

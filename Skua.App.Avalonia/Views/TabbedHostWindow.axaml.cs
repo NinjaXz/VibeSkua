@@ -120,7 +120,9 @@ public partial class TabbedHostWindow : Window
     public static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -248,7 +250,7 @@ public partial class TabbedHostWindow : Window
         public string? Username { get; set; }
         public Action<bool>? LaunchCompletion { get; set; }
         public FileStream? AccountReservation { get; set; }
-        public bool IsThrottled { get; set; } = false;
+        public bool IsThrottled { get; set; }
         public bool IsCustomNamed { get; set; } = false;
     }
 
@@ -594,6 +596,7 @@ public partial class TabbedHostWindow : Window
 
                     foreach (var (pid, location) in locations)
                         RecordClientLocation(pid, location);
+                    ThrottleBackgroundTabs(locations.Select(entry => entry.Pid).ToHashSet());
 
                     foreach (var (tab, username) in updates)
                     {
@@ -1169,15 +1172,16 @@ public partial class TabbedHostWindow : Window
             {
                 if (info.ChildHwnd != IntPtr.Zero)
                 {
-                    IntPtr res = SendMessage(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero);
-                    if (res.ToInt32() == 0)
+                    // With a limit: one client that stopped answering must not freeze the whole window.
+                    IntPtr answered = SendMessageTimeout(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
+                    if (answered == IntPtr.Zero || loggedIn.ToInt32() == 0)
                         notLoggedInCount++;
                 }
             }
 
             if (notLoggedInCount > 0)
             {
-                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in. Please log them in first.", "Army Scheduler Error");
+                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in or not responding. Please log them in first.", "Army Scheduler Error");
                 return;
             }
 
@@ -1502,22 +1506,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string hostInstanceId = Guid.NewGuid().ToString("N");
-            string executablePath = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(executablePath))
-                throw new InvalidOperationException("Could not locate the VibeSkua executable.");
-
-            ProcessStartInfo startInfo = new();
-            if (executablePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase)
-                || executablePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                startInfo.FileName = executablePath;
-                startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                startInfo.FileName = executablePath;
-            }
-
+            ProcessStartInfo startInfo = Skua.Core.ClientLauncher.CreateWindowStart();
             startInfo.ArgumentList.Add("--host-instance");
             startInfo.ArgumentList.Add(hostInstanceId);
             foreach (string argument in launchArguments[0])
@@ -3531,6 +3520,41 @@ public partial class TabbedHostWindow : Window
         }, DispatcherPriority.Render);
     }
 
+    private static void SetThrottled(TabInfo info, bool throttled)
+    {
+        if (info.IsThrottled == throttled)
+            return;
+
+        info.IsThrottled = throttled;
+        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(throttled ? 1 : 0), IntPtr.Zero);
+    }
+
+    private static void HideTab(TabInfo info)
+    {
+        SetThrottled(info, true);
+
+        // Keep inactive tabs hidden instead of moving them off-screen with an async
+        // SWP_SHOWWINDOW request that could race with tray hide/show.
+        ShowWindow(info.ChildHwnd, SW_HIDE);
+    }
+
+    /// <summary>
+    /// Throttles the playing tabs behind the selected one. Selecting a tab throttles the others, but a tab opened in
+    /// the background may never see that happen: it kept drawing off-screen at full speed. It waits for the account to
+    /// be in a map so the login and loading screens run as before.
+    /// </summary>
+    private void ThrottleBackgroundTabs(HashSet<int> playingPids)
+    {
+        if (_isGridViewEnabled || WindowState == WindowState.Minimized || !IsVisible || InstancesTabControl.SelectedItem is not TabItem selected)
+            return;
+
+        foreach ((TabItem tab, TabInfo info) in _tabs)
+        {
+            if (tab != selected && !info.IsThrottled && info.ChildHwnd != IntPtr.Zero && info.Process is { } process && playingPids.Contains(process.Id))
+                HideTab(info);
+        }
+    }
+
     private void DoReposition()
     {
         if (!IsLoaded || _isClosing || _isDraggingWindow) return;
@@ -3642,11 +3666,7 @@ public partial class TabbedHostWindow : Window
                     });
                     SetWindowPos(activeWindows[i].ChildHwnd, IntPtr.Zero, x + c * cellW, y + r * cellH, cellW, cellH, baseFlags);
                     ShowWindow(activeWindows[i].ChildHwnd, SW_SHOW);
-                    if (activeWindows[i].IsThrottled)
-                    {
-                        activeWindows[i].IsThrottled = false;
-                        PostMessage(activeWindows[i].ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    SetThrottled(activeWindows[i], false);
                 }
                 _lastGridViewState = true;
                 _lastActiveHwnd = IntPtr.Zero;
@@ -3686,11 +3706,8 @@ public partial class TabbedHostWindow : Window
                 {
                     SetWindowPos(activeChildHwnd, IntPtr.Zero, x, y, w, h, baseFlags);
                     ShowWindow(activeChildHwnd, SW_SHOW);
-                    if (activeInfo != null && activeInfo.IsThrottled)
-                    {
-                        activeInfo.IsThrottled = false;
-                        PostMessage(activeChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    if (activeInfo != null)
+                        SetThrottled(activeInfo, false);
                 }
 
                 foreach (var kvp in _tabs)
@@ -3700,15 +3717,7 @@ public partial class TabbedHostWindow : Window
                     TabInfo info = kvp.Value;
                     if (info.ChildHwnd == IntPtr.Zero) continue;
 
-                    if (!info.IsThrottled)
-                    {
-                        info.IsThrottled = true;
-                        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(1), IntPtr.Zero);
-                    }
-
-                    // Keep inactive tabs hidden instead of moving them off-screen with an async
-                    // SWP_SHOWWINDOW request that could race with tray hide/show.
-                    ShowWindow(info.ChildHwnd, SW_HIDE);
+                    HideTab(info);
                 }
             }
         }
@@ -4040,16 +4049,7 @@ public partial class TabbedHostWindow : Window
             }
 
             Process p = new Process();
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
-            if (exePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase) || exePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                p.StartInfo.FileName = exePath;
-                p.StartInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                p.StartInfo.FileName = exePath;
-            }
+            p.StartInfo = Skua.Core.ClientLauncher.CreateClientStart(out bool is32Bit);
             p.StartInfo.ArgumentList.Add("--embed");
             p.StartInfo.ArgumentList.Add(_hostHwnd.ToInt64().ToString());
             p.StartInfo.ArgumentList.Add("--host-pid");
@@ -4071,6 +4071,8 @@ public partial class TabbedHostWindow : Window
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (is32Bit && info.ChildHwnd == IntPtr.Zero && !_isClosing && _tabs.ContainsKey(newTab))
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
                     CompleteTabLaunch(info, false);
                     info.AccountReservation?.Dispose();
                     info.AccountReservation = null;
@@ -4087,6 +4089,8 @@ public partial class TabbedHostWindow : Window
             catch (Exception ex)
             {
                 p.Dispose();
+                if (is32Bit)
+                    Skua.Core.ClientLauncher.Report32BitStartFailure();
                 CompleteTabLaunch(info, false);
                 info.AccountReservation?.Dispose();
                 info.AccountReservation = null;
@@ -4706,7 +4710,7 @@ public partial class TabbedHostWindow : Window
             foreach (var info in _tabs.Values)
             {
                 if (info.ChildHwnd != IntPtr.Zero)
-                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, new IntPtr(1), IntPtr.Zero);
             }
         });
     }

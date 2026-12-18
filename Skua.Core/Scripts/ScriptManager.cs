@@ -1,8 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Messaging;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Skua.Core.Interfaces;
 using Skua.Core.Interfaces.Services;
 using Skua.Core.Messaging;
@@ -368,7 +366,15 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
                 try
                 {
-                    script?.GetType().GetMethod("ScriptMain")?.Invoke(script, new object[] { _lazyBot.Value });
+                    try
+                    {
+                        BeginScriptBody();
+                        script?.GetType().GetMethod("ScriptMain")?.Invoke(script, new object[] { _lazyBot.Value });
+                    }
+                    finally
+                    {
+                        EndScriptBody();
+                    }
                 }
                 catch (Exception e)
                 {
@@ -385,7 +391,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
                         exception = e;
                         Trace.WriteLine($"Error while running script:\r\nMessage: {(e.InnerException is not null ? e.InnerException.Message : e.Message)}\r\nStackTrace: {(e.InnerException is not null ? e.InnerException.StackTrace : e.StackTrace)}");
 
-                        StrongReferenceMessenger.Default.Send<ScriptErrorMessage, int>(new(e), (int)MessageChannels.ScriptStatus);
+                        RunCleanupStep("error message", () => StrongReferenceMessenger.Default.Send<ScriptErrorMessage, int>(new(e), (int)MessageChannels.ScriptStatus));
 
                         lock (_stateLock)
                         {
@@ -404,7 +410,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
                     if (shouldSendStoppingMessage)
                     {
-                        StrongReferenceMessenger.Default.Send<ScriptStoppingMessage, int>((int)MessageChannels.ScriptStatus);
+                        RunCleanupStep("stopping message", () => StrongReferenceMessenger.Default.Send<ScriptStoppingMessage, int>((int)MessageChannels.ScriptStatus));
                         try
                         {
                             Task<bool?> messageTask = Task.Run(async () => await StrongReferenceMessenger.Default.Send<ScriptStoppingRequestMessage, int>(new(exception), (int)MessageChannels.ScriptStatus));
@@ -433,17 +439,18 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
                     }
 
                     script = null;
-                    StopAutoForScriptAsync().GetAwaiter().GetResult();
-                    Skills.Stop();
-                    Drops.Stop();
-
-                    AuraMonitor.StopMonitoring();
-                    UnloadPreviousScript();
+                    // An exception leaving this thread closes the whole client, and one step failing must not
+                    // keep the rest from marking the script as stopped.
+                    RunCleanupStep("auto attack", () => StopAutoForScriptAsync().GetAwaiter().GetResult());
+                    RunCleanupStep("skills", () => Skills.Stop());
+                    RunCleanupStep("drops", () => Drops.Stop());
+                    RunCleanupStep("auras", () => AuraMonitor.StopMonitoring());
+                    RunCleanupStep("unload", UnloadPreviousScript);
                     ScriptCts?.Dispose();
                     ScriptCts = null;
-                    ResetPauseState(stopping: true);
+                    RunCleanupStep("pause", () => ResetPauseState(stopping: true));
                     _diagnostics.RecordEvent("Script", "Stopped", correlationId: scriptCorrelationId);
-                    StrongReferenceMessenger.Default.Send<ScriptStoppedMessage, int>((int)MessageChannels.ScriptStatus);
+                    RunCleanupStep("stopped message", () => StrongReferenceMessenger.Default.Send<ScriptStoppedMessage, int>((int)MessageChannels.ScriptStatus));
                     RunningConfig = null;
                     ScriptRunning = false;
                     lock (_threadLock)
@@ -491,6 +498,60 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             if (startAnnounced)
                 StrongReferenceMessenger.Default.Send<ScriptStoppedMessage, int>((int)MessageChannels.ScriptStatus);
             return e;
+        }
+    }
+
+    // The thread that is inside the script's own code, the only place it may be interrupted: an interrupt that
+    // lands in the cleanup after it would end the thread with an unhandled exception and close the client.
+    private readonly object _scriptBodyLock = new();
+    private Thread? _scriptBodyThread;
+
+    private void BeginScriptBody()
+    {
+        lock (_scriptBodyLock)
+            _scriptBodyThread = Thread.CurrentThread;
+    }
+
+    private void EndScriptBody()
+    {
+        while (true)
+        {
+            try
+            {
+                lock (_scriptBodyLock)
+                {
+                    if (_scriptBodyThread == Thread.CurrentThread)
+                        _scriptBodyThread = null;
+                }
+
+                // An interrupt sent just before that is still pending and is thrown by the next wait: take it here.
+                Thread.Sleep(1);
+                return;
+            }
+            catch (ThreadInterruptedException)
+            {
+            }
+        }
+    }
+
+    private void InterruptScriptBody(Thread thread)
+    {
+        lock (_scriptBodyLock)
+        {
+            if (_scriptBodyThread == thread)
+                thread.Interrupt();
+        }
+    }
+
+    private static void RunCleanupStep(string name, Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"Script cleanup ({name}) failed: {e.GetType().Name}: {e.Message}");
         }
     }
 
@@ -547,7 +608,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
                 {
                     try
                     {
-                        thread.Interrupt();
+                        InterruptScriptBody(thread);
                         if (!thread.Join(TimeSpan.FromSeconds(3)))
                         {
                             // More aggressive termination attempts
@@ -657,7 +718,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         compiler.AllowReferencesInCode = true;
 
         if (references.Count > 0)
-            compiler.AddAssemblies(references.ToArray());
+            compiler.AddReferencePaths(references);
 
         bool cacheHit = Compiler.IsCompiled(cacheHash);
         _diagnostics.RecordEvent("Script", cacheHit ? "CompileCacheHit" : "CompileCacheMiss", correlationId: scriptCorrelationId);
@@ -1247,7 +1308,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             includeCompiler.AllowReferencesInCode = true;
 
             if (includeReferences.Count > 0)
-                includeCompiler.AddAssemblies(includeReferences.ToArray());
+                includeCompiler.AddReferencePaths(includeReferences);
 
             includeCompiler.CompileClassToType(processedInclude, includeHash, loadContext, includeFileName);
 

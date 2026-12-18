@@ -1,0 +1,233 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Xml.Linq;
+using CommunityToolkit.Mvvm.Messaging;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Skua.Core.Interfaces;
+using Skua.Core.Messaging;
+using Skua.Core.Scripts;
+
+namespace Skua.Tests;
+
+// Found in the logs of 2026-12-17: equips refused mid-fight at stop, a trace flooded by one repeated warning,
+// state dumps of thousands of characters, and Army accounts split over two servers by Relogin Fallback.
+public class EquipAndReloginTests
+{
+    private const int CapeId = 5;
+
+    // A game that refuses the first equip as "too soon after combat" and applies every later one.
+    private sealed class GameFlash : IFlashUtil
+    {
+        public volatile bool Equipped;
+        public int Sends;
+        public Func<int, bool> ApplyEquip = _ => true;
+        public Action<int>? OnSend;
+        public readonly ConcurrentQueue<long> SendTimes = new();
+
+        public event FlashCallHandler? FlashCall { add { } remove { } }
+        public void InitializeFlash() { }
+        public string? Call(string function, params object[] args) => (string?)Call(function, typeof(string), args);
+        public T? Call<T>(string function, params object[] args) => (T?)Call(function, typeof(T), args);
+
+        public object? Call(string function, Type type, params object[] args)
+        {
+            if (function == "getGameObject" && args.Length > 0 && (string)args[0] == "world.myAvatar.items")
+                return JsonConvert.SerializeObject(new[] { new { ItemID = CapeId, sName = "Cape", sType = "Cape", sES = "ba", bEquip = Equipped ? 1 : 0, CharItemID = 9, iQty = 1 } });
+            if (function == "callGameFunction" && args.Length > 0 && (string)args[0] == "world.sendEquipItemRequest")
+            {
+                int send = Interlocked.Increment(ref Sends);
+                SendTimes.Enqueue(Stopwatch.GetTimestamp());
+                OnSend?.Invoke(send);
+                if (ApplyEquip(send))
+                    Equipped = true;
+                return null;
+            }
+            return type == typeof(bool) ? false : null;
+        }
+
+        public object FromFlashXml(XElement el) => el;
+        public IFlashObject<T> CreateFlashObject<T>(string path) => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    private static void SendWarning(string text)
+    {
+        JObject packet = new() { ["params"] = new JObject { ["dataObj"] = new JArray("warning", "-1", text) } };
+        StrongReferenceMessenger.Default.Send<ExtensionPacketMessage, int>(new(packet), (int)MessageChannels.GameEvents);
+    }
+
+    private static (ScriptInventory Inventory, ConcurrentQueue<string> Log) Inventory(GameFlash flash, Func<bool> inCombat)
+    {
+        ConcurrentQueue<string> log = new();
+        IScriptWait wait = Stub.Of<IScriptWait>(s => s
+            .Set("ForActionCooldown", _ => true)
+            .Set("ForTrue", args =>
+            {
+                Func<bool> predicate = (Func<bool>)args![0]!;
+                int timeout = args[1] is int t ? t : (int)args[2]!;
+                for (int i = 0; i < timeout; i++)
+                {
+                    if (predicate())
+                        return true;
+                    Thread.Sleep(100);
+                }
+                return predicate();
+            }));
+        IScriptPlayer player = Stub.Of<IScriptPlayer>(s => s
+            .Set("Playing", _ => true)
+            .Set("ID", _ => 1)
+            .Set("InCombat", _ => inCombat())
+            .Set("State", _ => inCombat() ? 2 : 1));
+        ILogService logger = Stub.Of<ILogService>(s => s.Set("ScriptLog", args => { log.Enqueue((string)args![0]!); return null; }));
+        ScriptInventory inventory = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptOption>()), new(() => wait),
+            new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptManager>()), new(() => player), logger);
+        return (inventory, log);
+    }
+
+    [Fact]
+    public void An_equip_refused_as_too_soon_after_combat_is_sent_again_and_lands()
+    {
+        GameFlash flash = new() { ApplyEquip = send => send > 1 };
+        flash.OnSend = send => { if (send == 1) SendWarning("You cannot do that too soon after combat."); };
+        (ScriptInventory inventory, ConcurrentQueue<string> log) = Inventory(flash, () => false);
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(2, flash.Sends);
+            Assert.True(flash.Equipped);
+            Assert.DoesNotContain(log, line => line.Contains("not confirmed"));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void An_equip_waits_for_the_fight_to_end_before_it_is_sent()
+    {
+        GameFlash flash = new();
+        long fightStart = Stopwatch.GetTimestamp();
+        (ScriptInventory inventory, _) = Inventory(flash, () => Stopwatch.GetElapsedTime(fightStart) < TimeSpan.FromMilliseconds(600));
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+            Assert.True(flash.SendTimes.TryPeek(out long sentAt));
+            Assert.True(Stopwatch.GetElapsedTime(fightStart, sentAt) >= TimeSpan.FromMilliseconds(600));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void A_fight_that_never_ends_does_not_block_the_equip_for_long()
+    {
+        GameFlash flash = new();
+        (ScriptInventory inventory, _) = Inventory(flash, () => true);
+        Stopwatch watch = Stopwatch.StartNew();
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+            Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(9));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void Other_warnings_do_not_trigger_a_second_send()
+    {
+        GameFlash flash = new() { ApplyEquip = _ => false };
+        flash.OnSend = _ => SendWarning("Item already in your Bank.");
+        (ScriptInventory inventory, ConcurrentQueue<string> log) = Inventory(flash, () => false);
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+            Assert.Contains(log, line => line.Contains("not confirmed"));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Theory]
+    [InlineData("""["warning","-1","You cannot do that too soon after combat."]""", true)]
+    [InlineData("""["warning","-1","Item already in your Bank."]""", false)]
+    [InlineData(null, false)]
+    public void Combat_refusals_are_told_apart_from_other_warnings(string? warning, bool expected)
+        => Assert.Equal(expected, ScriptInventory.IsCombatRefusal(warning));
+
+    [Fact]
+    public void A_repeated_line_is_counted_instead_of_filling_the_trace()
+    {
+        EquipTrace trace = new(4);
+        DateTime at = new(2026, 12, 17, 21, 23, 0);
+        trace.Add(at, "send Cape");
+        for (int i = 0; i < 229; i++)
+            trace.Add(at.AddSeconds(1 + i), "pkt warning Item already in your Bank.");
+        trace.Add(at.AddSeconds(300), "poll 1");
+
+        string[] lines = trace.Lines();
+        Assert.Equal(3, lines.Length);
+        Assert.Equal("21:23:00.000 send Cape", lines[0]);
+        Assert.Equal("21:23:01.000 pkt warning Item already in your Bank. (x229, last 21:26:49.000)", lines[1]);
+        Assert.Equal("21:28:00.000 poll 1", lines[2]);
+    }
+
+    [Fact]
+    public void The_trace_keeps_only_the_newest_entries()
+    {
+        EquipTrace trace = new(3);
+        for (int i = 0; i < 10; i++)
+            trace.Add(DateTime.Today.AddSeconds(i), $"line {i}");
+        Assert.Equal(3, trace.Count);
+        Assert.EndsWith("line 9", trace.Lines()[^1]);
+        Assert.EndsWith("line 7", trace.Lines()[0]);
+    }
+
+    [Fact]
+    public void The_equip_state_keeps_only_the_classes_on_and_the_target()
+    {
+        var classes = Enumerable.Range(1, 120).Select(i => new { id = i, bEquip = i == 7 ? 1 : 0, name = $"Class {i}", slot = "ar" });
+        string state = JsonConvert.SerializeObject(new { invLoaded = true, eqp = new { ar = 7 }, classes });
+
+        JObject compact = JObject.Parse(ScriptInventory.CompactEquipState(state, 42));
+        Assert.Equal(new[] { 7, 42 }, compact["classes"]!.Select(c => (int)c["id"]!));
+        Assert.Equal(118, (int)compact["classesOmitted"]!);
+        Assert.True((bool)compact["invLoaded"]!);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("(unavailable)")]
+    public void An_equip_state_that_is_not_json_is_logged_as_it_came(string? state)
+        => Assert.Equal(state ?? string.Empty, ScriptInventory.CompactEquipState(state, 1));
+
+    [Fact]
+    public void A_long_equip_state_is_cut()
+        => Assert.True(ScriptInventory.CompactEquipState(new string('x', 5000), 1).Length <= 1203);
+
+    // 2026-12-17: Twilly failed twice with "Connecting to game server..." and three Army accounts went to Twig.
+    [Theory]
+    [InlineData(1, 5, false, true)]
+    [InlineData(2, 5, false, true)]
+    [InlineData(3, 5, false, true)]
+    [InlineData(4, 5, false, false)]
+    [InlineData(1, 5, true, true)]
+    [InlineData(2, 5, true, false)]
+    [InlineData(1, 2, false, true)]
+    [InlineData(2, 2, false, false)]
+    [InlineData(0, 1, false, true)]
+    public void Relogin_fallback_keeps_the_preferred_server_through_brief_connection_failures(int failures, int tries, bool connected, bool keep)
+        => Assert.Equal(keep, ScriptServers.KeepPreferredServer(failures, tries, connected));
+}

@@ -1,0 +1,178 @@
+using Microsoft.Win32;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace Skua.Core;
+
+/// <summary>
+/// Decides which program starts a window and which one starts the clients inside it.
+/// </summary>
+/// <remarks>
+/// Clients run as 32-bit processes when the PC can do it: the game, the Flash player and .NET need far less memory
+/// there. The 32-bit program only differs in its launcher and runs the same files as the 64-bit one. Windows keep
+/// using the 64-bit program, and so do the clients when anything the 32-bit one needs is missing.
+/// </remarks>
+public static class ClientLauncher
+{
+    private const string MainAssembly = "VibeSkua.dll";
+    private const string FlashClass = @"CLSID\{D27CDB6E-AE6D-11cf-96B8-444553540000}\InprocServer32";
+
+    /// <summary>Set to 1 to always run the clients as 64-bit processes.</summary>
+    private const string Force64BitVariable = "VIBESKUA_CLIENT_64BIT";
+    private const string RuntimeRoot32Variable = "DOTNET_ROOT_X86";
+
+    /// <summary>
+    /// Garbage collector settings (hexadecimal) for the clients: many small processes that should give memory back,
+    /// instead of one large process that should be as fast as possible.
+    /// </summary>
+    private static readonly KeyValuePair<string, string>[] _clientRuntimeSettings =
+    [
+        new("DOTNET_GCgen0size", "300000"),
+        new("DOTNET_gcConcurrent", "0"),
+        new("DOTNET_GCConserveMemory", "7")
+    ];
+
+    private static readonly Lazy<string?> _runtimeRoot32 = new(FindRuntimeRoot32);
+    private static volatile bool _failed32Bit;
+
+    /// <summary>The 64-bit program, also when this process is a 32-bit client.</summary>
+    public static string MainExecutable
+    {
+        get
+        {
+            string current = Environment.ProcessPath ?? string.Empty;
+            if (IsDotnetHost(current))
+                return current;
+
+            string main = Path.Combine(AppContext.BaseDirectory, "VibeSkua.exe");
+            return File.Exists(main) ? main : current;
+        }
+    }
+
+    private static string Executable32 => Path.Combine(AppContext.BaseDirectory, "x86", "VibeSkua.exe");
+
+    /// <summary>Starts a window of its own.</summary>
+    public static ProcessStartInfo CreateWindowStart()
+    {
+        ProcessStartInfo start = CreateStart(MainExecutable);
+        RemoveClientSettings(start);
+        return start;
+    }
+
+    /// <summary>Starts a client that lives inside a window.</summary>
+    /// <param name="is32Bit">Whether the client runs as a 32-bit process.</param>
+    public static ProcessStartInfo CreateClientStart(out bool is32Bit)
+    {
+        is32Bit = CanRun32Bit();
+        ProcessStartInfo start = CreateStart(is32Bit ? Executable32 : MainExecutable);
+        foreach ((string name, string value) in _clientRuntimeSettings)
+        {
+            // A value the user chose wins
+            if (!start.Environment.ContainsKey(name))
+                start.Environment[name] = value;
+        }
+
+        if (is32Bit)
+            start.Environment[RuntimeRoot32Variable] = _runtimeRoot32.Value;
+        return start;
+    }
+
+    /// <summary>Keeps the clients from inheriting settings to a program that does not want them.</summary>
+    internal static void RemoveClientSettings(ProcessStartInfo start)
+    {
+        foreach ((string name, string value) in _clientRuntimeSettings)
+        {
+            if (start.Environment.TryGetValue(name, out string? current) && current == value)
+                start.Environment.Remove(name);
+        }
+    }
+
+    /// <summary>A 32-bit client ended before it showed its window: use 64-bit clients until this window is closed.</summary>
+    public static void Report32BitStartFailure()
+    {
+        _failed32Bit = true;
+        Trace.WriteLine("A 32-bit client did not start. The next clients run as 64-bit processes.");
+    }
+
+    private static bool CanRun32Bit()
+    {
+        return !_failed32Bit
+            && OperatingSystem.IsWindows()
+            && Environment.GetEnvironmentVariable(Force64BitVariable) != "1"
+            && File.Exists(Executable32)
+            && _runtimeRoot32.Value is not null
+            && IsFlash32Registered();
+    }
+
+    private static string? FindRuntimeRoot32()
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64)
+            return null;
+
+        List<string?> candidates = [Environment.GetEnvironmentVariable(RuntimeRoot32Variable)];
+        try
+        {
+            using RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
+            using RegistryKey? setup = machine.OpenSubKey(@"SOFTWARE\dotnet\Setup\InstalledVersions\x86");
+            candidates.Add(setup?.GetValue("InstallLocation") as string);
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"Could not read the 32-bit .NET location: {e.Message}");
+        }
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "dotnet"));
+
+        return candidates.FirstOrDefault(root => !string.IsNullOrWhiteSpace(root) && HasRuntime(root, Environment.Version));
+    }
+
+    /// <summary>Whether a .NET installation can run the client, which needs the desktop runtime of the same major.minor version.</summary>
+    public static bool HasRuntime(string root, Version needed)
+    {
+        if (!File.Exists(Path.Combine(root, "dotnet.exe")))
+            return false;
+
+        return HasFramework("Microsoft.NETCore.App") && HasFramework("Microsoft.WindowsDesktop.App");
+
+        bool HasFramework(string name)
+        {
+            string directory = Path.Combine(root, "shared", name);
+            return Directory.Exists(directory)
+                && Directory.EnumerateDirectories(directory).Any(path =>
+                    Version.TryParse(Path.GetFileName(path), out Version? version)
+                    && version.Major == needed.Major
+                    && version.Minor == needed.Minor);
+        }
+    }
+
+    private static bool IsFlash32Registered()
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+
+        try
+        {
+            using RegistryKey classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32);
+            using RegistryKey? server = classes.OpenSubKey(FlashClass);
+            return server?.GetValue(null) is string path && File.Exists(Environment.ExpandEnvironmentVariables(path.Trim('"')));
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"Could not check the 32-bit Flash player: {e.Message}");
+            return false;
+        }
+    }
+
+    private static ProcessStartInfo CreateStart(string executable)
+    {
+        if (string.IsNullOrWhiteSpace(executable))
+            throw new InvalidOperationException("Could not locate the VibeSkua executable.");
+
+        ProcessStartInfo start = new() { FileName = executable };
+        if (IsDotnetHost(executable))
+            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, MainAssembly));
+        return start;
+    }
+
+    private static bool IsDotnetHost(string path)
+        => Path.GetFileNameWithoutExtension(path).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+}

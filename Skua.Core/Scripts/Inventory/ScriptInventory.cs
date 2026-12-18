@@ -17,6 +17,7 @@ public partial class ScriptInventory : IScriptInventory
     private readonly Lazy<IScriptMap> _lazyMap;
     private readonly Lazy<IScriptManager> _lazyManager;
     private readonly Lazy<IScriptPlayer> _lazyPlayer;
+    private readonly ILogService _logger;
     private IFlashUtil Flash => _lazyFlash.Value;
     private IScriptOption Options => _lazyOptions.Value;
     private IScriptWait Wait => _lazyWait.Value;
@@ -24,6 +25,7 @@ public partial class ScriptInventory : IScriptInventory
     private IScriptManager Manager => _lazyManager.Value;
     private IScriptPlayer Player => _lazyPlayer.Value;
     private IScriptSend Send => _lazySend.Value;
+    private ILogService Logger => _logger;
 
     public ScriptInventory(
         Lazy<IFlashUtil> flash,
@@ -32,7 +34,8 @@ public partial class ScriptInventory : IScriptInventory
         Lazy<IScriptWait> wait,
         Lazy<IScriptMap> map,
         Lazy<IScriptManager> manager,
-        Lazy<IScriptPlayer> player)
+        Lazy<IScriptPlayer> player,
+        ILogService logger)
     {
         _lazyFlash = flash;
         _lazySend = send;
@@ -41,6 +44,8 @@ public partial class ScriptInventory : IScriptInventory
         _lazyMap = map;
         _lazyManager = manager;
         _lazyPlayer = player;
+        _logger = logger;
+        RegisterClassEquipTracking();
     }
 
     [ObjectBinding("world.myAvatar.items", Default = "new()")]
@@ -67,28 +72,34 @@ public partial class ScriptInventory : IScriptInventory
 
     public void EquipItem(int id)
     {
-        Wait.ForActionCooldown(GameActions.EquipItem);
-        dynamic item = new ExpandoObject();
-        item.ItemID = id;
-        Flash.CallGameFunction("world.sendEquipItemRequest", item);
-        Wait.ForItemEquip(id);
+        // Classes are checked against the server's equip packets (see ScriptInventory.ClassEquip.cs).
+        if (((IScriptInventory)this).TryGetItem(id, out InventoryItem? owned) && owned!.Category == ItemCategory.Class)
+        {
+            EquipClass(owned);
+            return;
+        }
+
+        EquipWithDiagnostics(owned, id, () =>
+        {
+            dynamic item = new ExpandoObject();
+            item.ItemID = id;
+            Flash.CallGameFunction("world.sendEquipItemRequest", item);
+        });
     }
 
     public void EquipUsableItem(InventoryItem? item)
     {
         if (item is null)
             return;
-        Wait.ForActionCooldown(GameActions.EquipItem);
-
-        dynamic dynItem = new ExpandoObject();
-        dynItem.ItemID = item.ID;
-        dynItem.sDesc = item.Description;
-        dynItem.sFile = item.FileLink;
-        dynItem.sName = item.Name;
-
-        Flash.CallGameFunction("world.equipUseableItem", dynItem);
-
-        Wait.ForItemEquip(item.ID);
+        EquipWithDiagnostics(item, item.ID, () =>
+        {
+            dynamic dynItem = new ExpandoObject();
+            dynItem.ItemID = item.ID;
+            dynItem.sDesc = item.Description;
+            dynItem.sFile = item.FileLink;
+            dynItem.sName = item.Name;
+            Flash.CallGameFunction("world.equipUseableItem", dynItem);
+        });
     }
 
     public bool ToBank(InventoryItem item)

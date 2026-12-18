@@ -19,6 +19,8 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     private GameStateChannel? _stateChannel;
     private GameApiThreadSafeWrapper? _apiWrapper;
     private const int _timerDelay = 20;
+    // The connection state costs several Flash calls, which all wait for the game's own thread.
+    private const int _stateDelay = 100;
     private readonly TimeLimiter _limit = new();
     private readonly ILogService _logger;
     private readonly IDialogService _dialogService;
@@ -294,6 +296,10 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
         int lastConnChange = 0;
         string lastConnDetail = "";
         bool wasPlaying = false;
+        bool currentInGame = false;
+        bool currentPlaying = false;
+        string? statsClassName = null;
+        int statsClassId = 0;
 
         Stopwatch sw = new();
 
@@ -303,8 +309,11 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
             {
                 sw.Restart();
 
-                bool currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
-                bool currentPlaying = currentInGame && Player.Alive;
+                _limit.LimitedRun("gameState", _stateDelay, () =>
+                {
+                    currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
+                    currentPlaying = currentInGame && Player.Alive;
+                });
 
                 // Track connected gameplay regardless of whether a script is running.
                 _limit.LimitedRun("gameplayStats", 1000, () =>
@@ -317,19 +326,27 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                         return;
                     }
 
-                    InventoryItem? equippedClass = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class });
+                    // Reading the whole inventory is the most expensive call here, so only do it when the class changes,
+                    // and now and then because the inventory can follow the class name a moment later.
+                    _limit.LimitedRun("statsClass", 10000, () => statsClassId = 0);
+                    string? className = Flash.GetGameObject<string>("world.myAvatar.objData.strClassName");
+                    if (statsClassId == 0 || string.IsNullOrEmpty(className) || className != statsClassName)
+                    {
+                        statsClassId = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class })?.ID ?? 0;
+                        statsClassName = className;
+                    }
                     // iCurCP is progress within the current class rank; iCPToRank is that rank's point requirement.
                     int currentClassPoints = Flash.GetGameObject<int>("world.myAvatar.objData.iCurCP", 0);
                     int classPointsToRank = Flash.GetGameObject<int>("world.myAvatar.objData.iCPToRank", 0);
                     Stats.UpdateGameplaySnapshot(Player.XP, Player.RequiredXP, Player.Level, Player.Gold,
-                        equippedClass?.ID ?? 0, currentClassPoints, classPointsToRank, Player.CurrentClassRank, true);
+                        statsClassId, currentClassPoints, classPointsToRank, Player.CurrentClassRank, true);
                 });
 
                 if (currentInGame)
                 {
                     _watchdogSessionEstablished = true;
                     wasPlaying = true;
-                    Servers.LastIP = Player.ServerIP ?? Servers.LastIP;
+                    _limit.LimitedRun("serverIP", 1000, () => Servers.LastIP = Player.ServerIP ?? Servers.LastIP);
                     if (Servers.IsIntentionalLogout && !Servers.IsLogoutInProgress)
                         Servers.IsIntentionalLogout = false;
 
@@ -341,8 +358,14 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                     if (currentPlaying)
                     {
-                        if (Options.RestPackets && !Player.InCombat)
-                            _limit.LimitedRun("rest", 1200, () => Send.Packet("%xt%zm%restRequest%1%%"));
+                        if (Options.RestPackets)
+                        {
+                            _limit.LimitedRun("restCheck", _stateDelay, () =>
+                            {
+                                if (!Player.InCombat)
+                                    _limit.LimitedRun("rest", 1200, () => Send.Packet("%xt%zm%restRequest%1%%"));
+                            });
+                        }
 
                         _limit.LimitedRun("opts", 250, CheckOptions);
                     }
@@ -405,7 +428,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
             return;
 
         if (Options.Magnetise)
-            Flash.Call("magnetise");
+            Flash.Call("magnetize");
         if (Options.InfiniteRange)
             Flash.Call("infiniteRange");
         if (Options.AggroMonsters)

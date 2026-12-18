@@ -1,13 +1,13 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
-using Newtonsoft.Json;
 using Skua.Core.Flash;
 using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.Models.Items;
 using Skua.Core.Models.Quests;
+using Skua.Core.Services;
 using Skua.Core.Utils;
 
 namespace Skua.Core.Scripts;
@@ -642,12 +642,7 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
             if (_cacheLoaded)
                 return;
 
-            string skuaQuestFile = File.ReadAllText(ClientFileSources.SkuaQuestsFile);
-            List<QuestData>? questList = JsonConvert.DeserializeObject<List<QuestData>>(skuaQuestFile);
-            if (questList != null)
-            {
-                CachedDictionary = questList.ToDictionary(x => x.ID, x => x);
-            }
+            CachedDictionary = QuestDataFile.Load(ClientFileSources.SkuaQuestsFile).ToDictionary(x => x.ID, x => x);
             _cacheLoaded = true;
         }
     }
