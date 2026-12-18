@@ -957,7 +957,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                 bool relogged = await Servers.EnsureRelogin(reloginCts.Token);
                 reloginCts.Token.ThrowIfCancellationRequested();
                 if (startScript && relogged)
-                    await Ioc.Default.GetService<IScriptManager>()!.StartScript();
+                    await Ioc.Default.GetService<IScriptManager>()!.StartScriptWithLastOptions();
                 else if (startScript && !relogged)
                     Log("Skipping script restart because re-login did not succeed.");
                 Log($"Re-login was {(relogged ? "successful" : "cancelled or unsuccessful")}.");

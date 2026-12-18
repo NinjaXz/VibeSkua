@@ -20,6 +20,8 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
+using Skua.Shared.Avalonia.Services;
+using Skua.Shared.Avalonia.ViewModels;
 
 namespace Skua.Manager.Avalonia.ViewModels;
 
@@ -42,11 +44,25 @@ public partial class AccountPickerItemViewModel : ObservableObject
 
 public partial class ArmyQueueMemberViewModel : ObservableObject
 {
-    public ArmyQueueMemberViewModel(string username, string displayName, string? scriptPath = null)
+    public ArmyQueueMemberViewModel(string username, string displayName, string? scriptPath = null, string? optionsProfile = null)
     {
         _username = username;
         _displayName = displayName;
         _scriptPath = scriptPath;
+        OptionsProfile = new ScriptOptionProfilePickerViewModel("Member options", optionsProfile);
+        OptionsProfile.SetScript(scriptPath, keepValue: true);
+        OptionsProfile.ValueChanged += () => OnPropertyChanged(nameof(OptionsProfileValue));
+    }
+
+    /// <summary>Options this member's script uses: its own (null), the script's Default, or a named profile.</summary>
+    public ScriptOptionProfilePickerViewModel OptionsProfile { get; }
+
+    public string? OptionsProfileValue => OptionsProfile.Value;
+
+    partial void OnScriptPathChanged(string? value)
+    {
+        OptionsProfile.SetScript(value);
+        OnPropertyChanged(nameof(OptionsProfileValue));
     }
 
     [ObservableProperty]
@@ -98,6 +114,23 @@ public partial class ArmyQueueStepViewModel : ObservableObject
     {
         _name = name;
         Members = new ObservableCollection<ArmyQueueMemberViewModel>();
+        OptionsProfile = new ScriptOptionProfilePickerViewModel("Squad options");
+        OptionsProfile.ValueChanged += () => OnPropertyChanged(nameof(OptionsProfileValue));
+    }
+
+    /// <summary>Options the squad script uses: the squad's own (null), the script's Default, or a named profile.</summary>
+    public ScriptOptionProfilePickerViewModel OptionsProfile { get; }
+
+    public string? OptionsProfileValue
+    {
+        get => OptionsProfile.Value;
+        init => OptionsProfile.Select(value);
+    }
+
+    partial void OnStepScriptPathChanged(string? value)
+    {
+        OptionsProfile.SetScript(value);
+        OnPropertyChanged(nameof(OptionsProfileValue));
     }
 
     [ObservableProperty]
@@ -259,6 +292,12 @@ public partial class ArmyQueueViewModel : ObservableRecipient
             return;
         }
 
+        if (step.OptionsProfileValue is not null)
+        {
+            await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, step.StepScriptPath, step.OptionsProfileValue);
+            return;
+        }
+
         string storageName = GetStepStorageName(step);
         await ConfigureScriptInternal(step.StepScriptPath, storageName);
     }
@@ -278,42 +317,18 @@ public partial class ArmyQueueViewModel : ObservableRecipient
             return;
         }
 
+        if (member.OptionsProfileValue is not null)
+        {
+            await ScriptOptionProfiles.ConfigureAsync(_scriptManager, _dialogService, member.ScriptPath, member.OptionsProfileValue);
+            return;
+        }
+
         string storageName = GetMemberStorageName(SelectedStep, member);
         await ConfigureScriptInternal(member.ScriptPath, storageName);
     }
 
-    private async Task ConfigureScriptInternal(string scriptPath, string storageName)
-    {
-        try
-        {
-            _scriptManager.SetLoadedScript(scriptPath);
-            object? compiled = await Task.Run(() => _scriptManager.Compile(File.ReadAllText(scriptPath)));
-            if (compiled == null)
-            {
-                _dialogService.ShowMessageBox("Failed to compile script for configuration.", "Script Error");
-                return;
-            }
-
-            _scriptManager.OverrideStorage = storageName;
-            _scriptManager.LoadScriptConfig(compiled);
-            if (_scriptManager.Config != null && (_scriptManager.Config.Options.Count > 0 || _scriptManager.Config.MultipleOptions.Count > 0))
-            {
-                _scriptManager.Config.Configure();
-            }
-            else
-            {
-                _dialogService.ShowMessageBox("The loaded script has no options to configure.", "No Options");
-            }
-        }
-        catch (Exception ex)
-        {
-            _dialogService.ShowMessageBox($"Script cannot be configured as it has compilation errors:\n{ex.Message}", "Script Error");
-        }
-        finally
-        {
-            _scriptManager.OverrideStorage = null;
-        }
-    }
+    private Task ConfigureScriptInternal(string scriptPath, string storageName) =>
+        ScriptOptionProfiles.ConfigureStorageAsync(_scriptManager, _dialogService, scriptPath, storageName);
 
     public ObservableCollection<ArmyQueueStepViewModel> Steps { get; }
     public ObservableCollection<string> Presets { get; }
@@ -821,14 +836,22 @@ public partial class ArmyQueueViewModel : ObservableRecipient
                     : (currentStep.StepScriptPath ?? string.Empty);
 
                 string? optionsStorage = null;
+                string? optionsProfile = null;
                 if (!string.IsNullOrWhiteSpace(targetScript))
                 {
-                    optionsStorage = !string.IsNullOrWhiteSpace(member.ScriptPath)
-                        ? GetMemberStorageName(currentStep, member)
-                        : GetStepStorageName(currentStep);
+                    // A chosen profile (Default or named) replaces the squad's/member's own options.
+                    optionsProfile = !string.IsNullOrWhiteSpace(member.ScriptPath)
+                        ? member.OptionsProfileValue
+                        : currentStep.OptionsProfileValue;
+                    if (optionsProfile is null)
+                    {
+                        optionsStorage = !string.IsNullOrWhiteSpace(member.ScriptPath)
+                            ? GetMemberStorageName(currentStep, member)
+                            : GetStepStorageName(currentStep);
+                    }
                 }
 
-                Process? proc = LaunchMemberProcess(acc, targetScript, optionsStorage);
+                Process? proc = LaunchMemberProcess(acc, targetScript, optionsStorage, optionsProfile);
                 if (proc != null)
                 {
                     member.ProcessId = proc.Id;
@@ -938,7 +961,7 @@ public partial class ArmyQueueViewModel : ObservableRecipient
         }
     }
 
-    private Process? LaunchMemberProcess(IAccountItemViewModel acc, string scriptPath, string? optionsStorage = null)
+    private Process? LaunchMemberProcess(IAccountItemViewModel acc, string scriptPath, string? optionsStorage = null, string? optionsProfile = null)
     {
         try
         {
@@ -974,6 +997,12 @@ public partial class ArmyQueueViewModel : ObservableRecipient
                 {
                     psi.ArgumentList.Add("--script-options-storage");
                     psi.ArgumentList.Add(optionsStorage);
+                }
+                else if (!string.IsNullOrWhiteSpace(optionsProfile))
+                {
+                    psi.ArgumentList.Add(ScriptOptionProfiles.LaunchArgument);
+                    psi.ArgumentList.Add(optionsProfile);
+                    psi.ArgumentList.Add("--silent-config");
                 }
             }
 
@@ -1021,11 +1050,13 @@ public partial class ArmyQueueViewModel : ObservableRecipient
                 {
                     Name = s.Name,
                     StepScriptPath = s.StepScriptPath,
+                    OptionsProfile = s.OptionsProfileValue,
                     Accounts = s.Members.Select(m => new ArmyQueueAccount
                     {
                         Username = m.Username,
                         DisplayName = m.DisplayName,
-                        ScriptPath = m.ScriptPath
+                        ScriptPath = m.ScriptPath,
+                        OptionsProfile = m.OptionsProfileValue
                     }).ToList()
                 }).ToList()
             };
@@ -1068,11 +1099,12 @@ public partial class ArmyQueueViewModel : ObservableRecipient
             {
                 ArmyQueueStepViewModel stepVm = new(s.Name)
                 {
-                    StepScriptPath = s.StepScriptPath
+                    StepScriptPath = s.StepScriptPath,
+                    OptionsProfileValue = s.OptionsProfile
                 };
                 foreach (ArmyQueueAccount a in s.Accounts)
                 {
-                    stepVm.Members.Add(new ArmyQueueMemberViewModel(a.Username, a.DisplayName, a.ScriptPath));
+                    stepVm.Members.Add(new ArmyQueueMemberViewModel(a.Username, a.DisplayName, a.ScriptPath, a.OptionsProfile));
                 }
                 AttachStepEvents(stepVm);
                 Steps.Add(stepVm);
@@ -1198,11 +1230,13 @@ public partial class ArmyQueueViewModel : ObservableRecipient
                 {
                     Name = s.Name,
                     StepScriptPath = s.StepScriptPath,
+                    OptionsProfile = s.OptionsProfileValue,
                     Accounts = s.Members.Select(m => new ArmyQueueAccount
                     {
                         Username = m.Username,
                         DisplayName = m.DisplayName,
-                        ScriptPath = m.ScriptPath
+                        ScriptPath = m.ScriptPath,
+                        OptionsProfile = m.OptionsProfileValue
                     }).ToList()
                 }).ToList()
             };
@@ -1234,11 +1268,12 @@ public partial class ArmyQueueViewModel : ObservableRecipient
                     {
                         ArmyQueueStepViewModel stepVm = new(s.Name)
                         {
-                            StepScriptPath = s.StepScriptPath
+                            StepScriptPath = s.StepScriptPath,
+                            OptionsProfileValue = s.OptionsProfile
                         };
                         foreach (ArmyQueueAccount a in s.Accounts)
                         {
-                            stepVm.Members.Add(new ArmyQueueMemberViewModel(a.Username, a.DisplayName, a.ScriptPath));
+                            stepVm.Members.Add(new ArmyQueueMemberViewModel(a.Username, a.DisplayName, a.ScriptPath, a.OptionsProfile));
                         }
                         AttachStepEvents(stepVm);
                         Steps.Add(stepVm);
