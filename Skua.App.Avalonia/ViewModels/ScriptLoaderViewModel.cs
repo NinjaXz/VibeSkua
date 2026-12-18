@@ -260,8 +260,9 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
 
     private bool _applyingProfileSelection;
     // Set once the profile is picked by hand after loading the script: for which script, and by the account logged in
-    // then (null before login). Until then, starting re-reads the account's remembered profile, so a script loaded
-    // before login still gets that account's choice.
+    // then (null before login). It is used only by that same account (or, for null, only while logged out); otherwise
+    // starting re-reads the account's remembered profile, so a script loaded before login still gets that account's
+    // choice.
     private sealed record ManualChoice(string ScriptPath, string? Account);
     private ManualChoice? _manualChoice;
     // A profile the launcher chose for the next start of a script (the Manager's --script-options-profile; null
@@ -358,12 +359,12 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
             return launch.Storage;
         }
 
-        // A choice made for another script or by another account is neither used nor remembered for this one.
+        // A choice made for another script or by another account is neither used nor remembered for this one. One made
+        // before login belongs to no account: the account that logs in starts with its own remembered profile.
         if (_manualChoice is { } choice
             && string.Equals(choice.ScriptPath, ScriptManager.LoadedScript, StringComparison.OrdinalIgnoreCase)
-            && (username is null || choice.Account is null || string.Equals(choice.Account, username, StringComparison.OrdinalIgnoreCase)))
+            && string.Equals(choice.Account, username, StringComparison.OrdinalIgnoreCase))
         {
-            _manualChoice = choice with { Account = choice.Account ?? username };
             // Another client or the Manager may have deleted the chosen profile since it was picked. The Default used
             // instead is nobody's choice, so it isn't remembered (the profile may only be unreadable right now).
             string? storage = CheckedSelectedStorage(out bool fellBack);

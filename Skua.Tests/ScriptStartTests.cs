@@ -289,6 +289,26 @@ public class ScriptStartTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Loader_choice_made_before_login_is_not_given_to_the_account_that_logs_in()
+    {
+        string bob = Remember("bob", _farm, "Bob's");
+        string picked = ScriptOptionProfiles.Create(ScriptOptionProfiles.ScriptKey(_farm), "Picked")!.Storage;
+        File.WriteAllText(ScriptOptionProfiles.OptionsFile(picked), "Options:who=Picked\n");
+        ScriptLoaderViewModel loader = await NewLoader();
+        _client.LoggedInAs = null;
+        await UiThread.Run(() =>
+        {
+            loader.LoadScript(_farm);
+            loader.SelectedScriptProfile = loader.ScriptProfiles.Single(p => p.Storage == picked);
+        });
+
+        _client.LoggedInAs = "bob";
+        await UiThread.RunAsync(() => loader.StartScriptAsync(_farm));
+        Assert.Equal(bob, await _client.StorageOfRunAsync());
+        Assert.Equal(bob, ScriptOptionProfiles.GetSelection("bob", ScriptOptionProfiles.ScriptKey(_farm)));
+    }
+
+    [Fact]
     public async Task Loader_uses_the_launchers_profile_for_its_script_only()
     {
         string alice = Remember("alice", _farm, "Alice's"), other = Remember("alice", _other, "Other");
