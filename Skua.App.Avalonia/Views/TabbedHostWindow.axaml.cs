@@ -14,6 +14,7 @@ using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models;
 using Skua.Core.AppStartup;
+using Skua.Core.Services;
 using Skua.Shared.Avalonia.ViewModels;
 using Skua.Shared.Avalonia.ViewModels.ScriptRepo;
 using Skua.Shared.Avalonia.ViewModels.Dialogs;
@@ -1181,7 +1182,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
-            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name }).ToList();
+            var data = m.Queue.Select(x => new ScriptSchedulerViewModel.SavedScriptItem { Path = x.Path, Id = x.Id, Name = x.Name, OptionsProfile = x.OptionsProfile }).ToList();
             System.IO.File.WriteAllText(tempFile, System.Text.Json.JsonSerializer.Serialize(data));
 
             foreach (var info in _tabs.Values)
@@ -3278,6 +3279,107 @@ public partial class TabbedHostWindow : Window
         }
     }
 
+    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
+
+    // Asks every client of this window (not other host windows) to write its Script log to one new folder. Each tab
+    // is numbered by its position in this window's tab strip, which names its file ("<Script>-P<n>.txt").
+    private async void MenuItem_SaveAllLogs_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+
+        // Clients and their tab positions; read again after the folder picker, since tabs can move while it is open.
+        List<(IntPtr Hwnd, int Position, Process Process)> CollectTargets()
+        {
+            List<(IntPtr Hwnd, int Position, Process Process)> found = new();
+            int position = 0;
+            foreach (TabItem tab in InstancesTabControl.Items.OfType<TabItem>())
+            {
+                if (!_tabs.TryGetValue(tab, out TabInfo? info))
+                    continue;
+                position++;
+                if (info.ChildHwnd != IntPtr.Zero && info.Process is { } process && IsRunning(process))
+                    found.Add((info.ChildHwnd, position, process));
+            }
+            return found;
+        }
+
+        int? token = null;
+        if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = false;
+        try
+        {
+            if (CollectTargets().Count == 0)
+            {
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
+            }
+
+            var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions
+            {
+                Title = "Choose where to save the logs",
+                AllowMultiple = false
+            });
+            var pickedFolder = folders.FirstOrDefault();
+            if (pickedFolder is null)
+                return;
+            string? baseFolder = global::Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(pickedFolder);
+            if (string.IsNullOrWhiteSpace(baseFolder))
+                return;
+
+            var clients = CollectTargets();
+            if (clients.Count == 0)
+            {
+                dialogService.ShowMessageBox("There are no open clients in this window.", "Save All Logs");
+                return;
+            }
+
+            string exportFolder = ScriptLogExport.CreateExportFolder(baseFolder);
+            token = ScriptLogExport.CreateRequest(exportFolder);
+
+            List<ScriptLogExport.Target> targets = new();
+            foreach (var (hwnd, position, process) in clients)
+            {
+                // A client whose window is gone can't answer, so it isn't waited for.
+                bool asked = PostMessage(hwnd, WM_SKUA_SAVE_LOGS, new IntPtr(position), new IntPtr(token.Value));
+                targets.Add(new ScriptLogExport.Target(position, () => asked && IsRunning(process)));
+            }
+
+            ScriptLogExport.Result export = await ScriptLogExport.WaitAsync(exportFolder, targets, TimeSpan.FromSeconds(10));
+            // Before the message box, which stays open until the user answers: no client may start a log after this.
+            ScriptLogExport.DeleteRequest(token.Value);
+            token = null;
+
+            string message = export.IsComplete
+                ? $"Saved the Script logs of {export.Saved} client(s) to:\r\n{exportFolder}"
+                : $"Saved {export.Saved} of {export.Total} Script logs to:\r\n{exportFolder}\r\n\r\nThe other clients were closed, failed to save or did not answer in time.";
+            DialogResult result = dialogService.ShowMessageBox(message, "Save All Logs", "Open Folder", "OK");
+            if (result.Text == "Open Folder")
+                Process.Start(new ProcessStartInfo { FileName = exportFolder, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            dialogService.ShowMessageBox($"Could not save the logs:\r\n{ex.Message}", "Save All Logs");
+        }
+        finally
+        {
+            if (token is not null)
+                ScriptLogExport.DeleteRequest(token.Value);
+            if (MenuSaveAllLogs != null) MenuSaveAllLogs.IsEnabled = true;
+        }
+    }
+
+    // A tab closed meanwhile disposes its Process, whose HasExited then throws.
+    private static bool IsRunning(Process process)
+    {
+        try
+        {
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
     private void UpdateGridViewBorderColor()
     {
         if (_isGridViewEnabled)
@@ -4609,6 +4711,13 @@ public partial class TabbedHostWindow : Window
         });
     }
 
+    // A queued script's options profile: null = its own queue options, "default" or a profile's storage.
+    private static string? ReadOptionsProfile(System.Text.Json.JsonElement item) =>
+        (item.TryGetProperty("OptionsProfile", out var prop) || item.TryGetProperty("optionsProfile", out prop))
+        && prop.ValueKind == System.Text.Json.JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
     public void BroadcastArmyScheduler(string playlistJson)
     {
         try
@@ -4625,6 +4734,7 @@ public partial class TabbedHostWindow : Window
                         {
                             string sPath = string.Empty;
                             string sName = string.Empty;
+                            string? sProfile = null;
                             if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                             {
                                 sPath = el.GetString() ?? string.Empty;
@@ -4635,6 +4745,7 @@ public partial class TabbedHostWindow : Window
                                     sPath = pProp.GetString() ?? string.Empty;
                                 if (el.TryGetProperty("Name", out var nProp) || el.TryGetProperty("name", out nProp))
                                     sName = nProp.GetString() ?? string.Empty;
+                                sProfile = ReadOptionsProfile(el);
                             }
 
                             if (!string.IsNullOrWhiteSpace(sPath))
@@ -4645,7 +4756,8 @@ public partial class TabbedHostWindow : Window
                                 {
                                     Path = sPath,
                                     Name = sName,
-                                    Id = Guid.NewGuid()
+                                    Id = Guid.NewGuid(),
+                                    OptionsProfile = sProfile
                                 });
                             }
                         }
