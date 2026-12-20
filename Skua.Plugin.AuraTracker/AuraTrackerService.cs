@@ -22,9 +22,11 @@ public partial class AuraTrackerService
 
     private readonly Lazy<AuraData> _data = new(AuraData.Load);
     private readonly ConcurrentDictionary<string, int> _mostSeen = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, WikiInfo?> _wikiCache = new(StringComparer.OrdinalIgnoreCase);
-    // The last stack limit found for an aura on you or on your target ("Target|Decay"), used while the
-    // game names no caster for it.
+    // Class and aura pairs already looked up; NoWiki marks one the wiki data has nothing for.
+    private static readonly WikiInfo NoWiki = new(string.Empty, string.Empty, 0);
+    private readonly ConcurrentDictionary<string, WikiInfo> _wikiCache = new(StringComparer.OrdinalIgnoreCase);
+    // The last stack limit found for an aura on one subject ("m:3|Decay": that monster in this room),
+    // used while the game names no caster for it there.
     private readonly ConcurrentDictionary<string, int> _lastLimit = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly SpecialEffect[] Specials =
@@ -61,7 +63,7 @@ public partial class AuraTrackerService
             double? left = rec.Persist ? null : rec.Remaining;
             if (left is < -1)
                 continue;
-            entries.Add(Decorate(rec, subject, left, data, present));
+            entries.Add(Decorate(rec, subject, snap.SubjectKey, left, data, present));
         }
 
         static int Rank(AuraTrackerEntry e) => e.Tag != AuraTag.None ? 0 : e.IsFull ? 1 : e.ShowsStacks ? 2 : 3;
@@ -79,7 +81,7 @@ public partial class AuraTrackerService
     /// <summary>Every aura name the wiki data knows, for searching pins.</summary>
     public IReadOnlyList<string> KnownAuraNames => _data.Value.KnownNames;
 
-    private AuraTrackerEntry Decorate(AuraTrackerRecord rec, SubjectType subject, double? left, AuraData data, IReadOnlySet<string> present)
+    private AuraTrackerEntry Decorate(AuraTrackerRecord rec, SubjectType subject, string subjectKey, double? left, AuraData data, IReadOnlySet<string> present)
     {
         AuraCaster? first = rec.Casters.FirstOrDefault();
         bool mine = first is { IsMe: true, IsMonster: false };
@@ -107,10 +109,12 @@ public partial class AuraTrackerService
         if (max == 0 && proc is not null) max = proc.Max;
         // The limit comes from the caster's class. While the game names no caster, the limit found for
         // this aura earlier holds, then the one every class that has the aura agrees on.
+        if (max > 1 && _lastLimit.Count > 2000)
+            _lastLimit.Clear();
         if (max > 1)
-            _lastLimit[subject + "|" + rec.Name] = max;
+            _lastLimit[subjectKey + "|" + rec.Name] = max;
         else if (max == 0 && first is null)
-            max = _lastLimit.TryGetValue(subject + "|" + rec.Name, out int kept) ? kept : data.AgreedLimit(rec.Name);
+            max = _lastLimit.TryGetValue(subjectKey + "|" + rec.Name, out int kept) ? kept : data.AgreedLimit(rec.Name);
 
         // The game's HUD count goes up on every application, also past the limit: the limit is the most
         // an aura can hold, so the count shown never passes it.
@@ -212,9 +216,9 @@ public partial class AuraTrackerService
     {
         string key = cls + "|" + aura;
         if (_wikiCache.TryGetValue(key, out WikiInfo? cached))
-            return cached;
+            return ReferenceEquals(cached, NoWiki) ? null : cached;
         WikiInfo? info = data.Wiki(aura, cls);
-        _wikiCache[key] = info;
+        _wikiCache[key] = info ?? NoWiki;
         return info;
     }
 

@@ -67,6 +67,7 @@ internal sealed class GameAuraReader : IDisposable
         snap.MyId = myId;
         if (subjectKey is null)
             return subject == SubjectType.Self ? null : snap;
+        snap.SubjectKey = subjectKey;
 
         if (subject == SubjectType.Target)
         {

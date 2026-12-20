@@ -15,6 +15,10 @@ public class AuraTrackerSnapshot
     [JsonProperty("myId")]
     public long? MyId { get; set; }
 
+    /// <summary>Who was read: "p:&lt;entID&gt;" or "m:&lt;MonMapID&gt;", empty when there is no one.</summary>
+    [JsonIgnore]
+    public string SubjectKey { get; set; } = string.Empty;
+
     [JsonProperty("auras")]
     public List<AuraTrackerRecord> Auras { get; set; } = new();
 }
