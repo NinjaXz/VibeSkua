@@ -150,7 +150,7 @@ Build and packaging scripts are organized under [`BuildTools/`](BuildTools/READM
 | `Skua.Manager.Avalonia/` | Account and client Manager. |
 | `Skua.Core/`, `Skua.Core.Interfaces/`, `Skua.Core.Models/`, `Skua.Core.Utils/` | Core services, APIs, models, and shared utilities. |
 | `Skua.Shared.Avalonia/` | Shared Avalonia UI components and assets. |
-| `Skua.Plugin.*` | Optional client plugins, including OMNISCOPE, ButlerV5, Cosmetics, and Daily Tracker. |
+| `Skua.Plugin.*` | Optional client plugins, including OMNISCOPE, ButlerV5, Cosmetics, Daily Tracker, and Aura Tracker. |
 | `Skua.App.Android/` | Android remote-control companion. |
 | `Skua.AS3/` | ActionScript 3 game-client sources and compiler setup. |
 | `BuildTools/` | Build, packaging, and runtime-staging helpers. |

@@ -244,6 +244,14 @@ foreach ($Target in $Targets) {
         }
     }
 
+    $AuraTrackerSourceDir = Join-Path $RootDir "Skua.Plugin.AuraTracker\bin\Release\net10.0"
+    if (Test-Path $AuraTrackerSourceDir) {
+        $auraTrackerDll = Join-Path $AuraTrackerSourceDir "Skua.Plugin.AuraTracker.dll"
+        if (Test-Path $auraTrackerDll) {
+            Copy-Item $auraTrackerDll (Join-Path $PluginsDir "Skua.Plugin.AuraTracker.dll") -Force
+        }
+    }
+
     # 9. Ensure OMNISCOPE is built and copy the staged DLL into the client package.
     $OmniscopeDll = Join-Path $RootDir "Build\plugins\Skua.Plugin.Omniscope.dll"
     if (-not (Test-Path $OmniscopeDll)) {
