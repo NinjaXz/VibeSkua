@@ -23,7 +23,8 @@ public partial class AuraTrackerService
     private readonly Lazy<AuraData> _data = new(AuraData.Load);
     private readonly ConcurrentDictionary<string, int> _mostSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, WikiInfo?> _wikiCache = new(StringComparer.OrdinalIgnoreCase);
-    // The last stack limit found for an aura name, used while the game names no caster for it.
+    // The last stack limit found for an aura on you or on your target ("Target|Decay"), used while the
+    // game names no caster for it.
     private readonly ConcurrentDictionary<string, int> _lastLimit = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly SpecialEffect[] Specials =
@@ -107,9 +108,9 @@ public partial class AuraTrackerService
         // The limit comes from the caster's class. While the game names no caster, the limit found for
         // this aura earlier holds, then the one every class that has the aura agrees on.
         if (max > 1)
-            _lastLimit[rec.Name] = max;
+            _lastLimit[subject + "|" + rec.Name] = max;
         else if (max == 0 && first is null)
-            max = _lastLimit.TryGetValue(rec.Name, out int kept) ? kept : data.AgreedLimit(rec.Name);
+            max = _lastLimit.TryGetValue(subject + "|" + rec.Name, out int kept) ? kept : data.AgreedLimit(rec.Name);
 
         // The game's HUD count goes up on every application, also past the limit: the limit is the most
         // an aura can hold, so the count shown never passes it.

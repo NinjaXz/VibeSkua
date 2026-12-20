@@ -33,8 +33,13 @@ internal sealed class GameAuraReader : IDisposable
     // "m:3|Decay|p|123" -> the record's last dur and val, and when they last changed (Unix ms).
     private readonly Dictionary<string, (double Dur, double Val, double At)> _recasts = new(StringComparer.Ordinal);
     private readonly Dictionary<long, (string Name, string Class, long ReadAt)> _players = new();
+    // "m:3|Decay|p|123" -> when an aura packet last showed this caster applying it (Unix ms). The game's
+    // record doesn't move on a re-cast that leaves dur and val alone; the packet still arrives.
+    private readonly Dictionary<string, double> _applied = new(StringComparer.Ordinal);
     private Dictionary<int, string> _monsters = new();
     private long _monstersReadAt;
+    // Goes up on every room change: a monster list read in the old room is not kept.
+    private int _room;
 
     public GameAuraReader(IFlashUtil flash, IScriptInterface bot)
     {
@@ -56,13 +61,12 @@ internal sealed class GameAuraReader : IDisposable
             return snap;
 
         string leaf = subject == SubjectType.Self ? SelfLeaf : TargetLeaf;
-        long? myId = Long(SelfLeaf + ".entID");
+        // An unanswered read is a failed one (the last auras stay up); an answered "null" is no target.
+        if (!TryLong(SelfLeaf + ".entID", out long? myId) || !TrySubject(leaf, out long? mapId, out string? subjectKey))
+            return null;
         snap.MyId = myId;
-        long? mapId = Long(leaf + ".MonMapID");
-        long? entId = mapId is null ? Long(leaf + ".entID") : null;
-        if (mapId is null && entId is null)
-            return snap;
-        string subjectKey = mapId is not null ? "m:" + mapId : "p:" + entId;
+        if (subjectKey is null)
+            return subject == SubjectType.Self ? null : snap;
 
         if (subject == SubjectType.Target)
         {
@@ -94,11 +98,20 @@ internal sealed class GameAuraReader : IDisposable
         double wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Dictionary<string, List<AuraCaster>> casters = new(StringComparer.Ordinal);
         Dictionary<string, (double Ts, double Dur, double Val)> latest = new(StringComparer.Ordinal);
-        foreach (CastRecord rec in ReadRecords(leaf))
+        // The latest end among every caster's record of the aura: one caster's copy can outlast another's.
+        Dictionary<string, double> ends = new(StringComparer.Ordinal);
+        List<CastRecord>? records = ReadRecords(leaf);
+        // The answers above came from separate calls: if the subject changed between them (a new target),
+        // they don't belong together, and the next read starts clean.
+        if (records is null || !TrySubject(leaf, out _, out string? subjectAfter) || subjectAfter != subjectKey)
+            return null;
+        foreach (CastRecord rec in records)
         {
             double ts = CastTime(subjectKey, rec, wall);
             if (!latest.TryGetValue(rec.Name, out var seen) || ts > seen.Ts)
                 latest[rec.Name] = (ts, rec.Duration, rec.Value);
+            if (ts > 0 && rec.Duration > 0)
+                ends[rec.Name] = Math.Max(ends.TryGetValue(rec.Name, out double end) ? end : 0, ts + rec.Duration * 1000);
             if (rec.CasterType is not ("p" or "m") || rec.CasterId is null)
                 continue;
             if (!casters.TryGetValue(rec.Name, out List<AuraCaster>? list))
@@ -119,8 +132,8 @@ internal sealed class GameAuraReader : IDisposable
             // A stack that falls off moves only the HUD timer, and a monster's re-cast aura keeps its old
             // HUD timer: the later of the two readings is the one that holds.
             bool hudTimed = h.RemainingTime > 0;
-            bool castTimed = hasCast && last.Ts > 0 && last.Dur > 0;
-            double fromCast = castTimed ? (last.Ts + last.Dur * 1000 - wall) / 1000 : 0;
+            bool castTimed = ends.TryGetValue(h.Name, out double castEnd);
+            double fromCast = castTimed ? (castEnd - wall) / 1000 : 0;
             double remaining = hudTimed && castTimed ? Math.Max(h.RemainingTime, fromCast) : hudTimed ? h.RemainingTime : fromCast;
             double duration = h.Duration > 0 ? h.Duration : hasCast ? last.Dur : 0;
 
@@ -160,18 +173,28 @@ internal sealed class GameAuraReader : IDisposable
     private sealed record CastRecord(string Name, string? CasterType, long? CasterId, double Timestamp, double Duration, double Value);
 
     // dataLeaf.auras, one field at a time: a whole record can't be serialized (its cLeaf points back at
-    // the leaf). The columns are read one after another, so a read that catches the array changing gives
-    // columns of different lengths and is dropped: the casters come back on the next poll.
-    private List<CastRecord> ReadRecords(string leaf)
+    // the leaf). The columns come from separate calls, so the names are read again at the end: if the
+    // array changed in between (other names, another order or length), the read is dropped (null) and
+    // the next poll reads it whole.
+    private List<CastRecord>? ReadRecords(string leaf)
     {
         List<CastRecord> records = new();
         JArray?[] columns = new JArray?[RecordFields.Length];
+        string? names = null;
         for (int f = 0; f < RecordFields.Length; f++)
         {
-            columns[f] = Array(_flash.Call("selectArrayObjects", leaf + ".auras", RecordFields[f]));
-            if (columns[f] is null || columns[f]!.Count != columns[0]!.Count)
-                return records;
+            string? raw = _flash.Call("selectArrayObjects", leaf + ".auras", RecordFields[f]);
+            if (f == 0)
+                names = raw;
+            columns[f] = Array(raw);
+            // No array at all (the leaf has none yet) is a valid empty read.
+            if (columns[f] is null)
+                return f == 0 ? records : null;
+            if (columns[f]!.Count != columns[0]!.Count)
+                return null;
         }
+        if (_flash.Call("selectArrayObjects", leaf + ".auras", RecordFields[0]) != names)
+            return null;
         for (int i = 0; i < columns[0]!.Count; i++)
         {
             string name = columns[0]![i].Type == JTokenType.String ? (string)columns[0]![i]! : string.Empty;
@@ -185,7 +208,8 @@ internal sealed class GameAuraReader : IDisposable
         return records;
     }
 
-    // When this caster last applied the aura: the record's ts, or the last time its dur or val changed.
+    // When this caster last applied the aura: the record's ts, the last aura packet that showed the
+    // caster applying it, or the last time its dur or val changed.
     private double CastTime(string subjectKey, CastRecord rec, double wall)
     {
         string key = subjectKey + "|" + rec.Name + "|" + rec.CasterType + "|" + rec.CasterId;
@@ -196,7 +220,7 @@ internal sealed class GameAuraReader : IDisposable
             if (!_recasts.TryGetValue(key, out var seen))
             {
                 _recasts[key] = (rec.Duration, rec.Value, rec.Timestamp);
-                return rec.Timestamp;
+                return _applied.TryGetValue(key, out double first) ? Math.Max(rec.Timestamp, first) : rec.Timestamp;
             }
             // An older ts than the one kept means a new record under the same name and caster.
             if (rec.Timestamp > seen.At)
@@ -204,7 +228,8 @@ internal sealed class GameAuraReader : IDisposable
             else if (seen.Dur != rec.Duration || seen.Val != rec.Value)
                 seen = (rec.Duration, rec.Value, wall);
             _recasts[key] = seen;
-            return Math.Max(rec.Timestamp, seen.At);
+            double at = Math.Max(rec.Timestamp, seen.At);
+            return _applied.TryGetValue(key, out double packet) ? Math.Max(at, packet) : at;
         }
     }
 
@@ -238,8 +263,16 @@ internal sealed class GameAuraReader : IDisposable
         }
         else
         {
-            Dictionary<int, string> monsters = _monsters;
-            if (now - _monstersReadAt > NameCacheMs || !monsters.ContainsKey((int)id))
+            Dictionary<int, string> monsters;
+            bool fresh;
+            int room;
+            lock (_gate)
+            {
+                monsters = _monsters;
+                fresh = now - _monstersReadAt <= NameCacheMs && monsters.ContainsKey((int)id);
+                room = _room;
+            }
+            if (!fresh)
             {
                 try
                 {
@@ -251,8 +284,17 @@ internal sealed class GameAuraReader : IDisposable
                 {
                     monsters = new Dictionary<int, string>();
                 }
-                _monsters = monsters;
-                _monstersReadAt = now;
+                // A room change while this list was being read: it is the old room's, use it for nothing.
+                lock (_gate)
+                {
+                    if (room == _room)
+                    {
+                        _monsters = monsters;
+                        _monstersReadAt = now;
+                    }
+                    else
+                        monsters = new Dictionary<int, string>();
+                }
             }
             caster.Name = monsters.TryGetValue((int)id, out string? monster) ? monster : string.Empty;
         }
@@ -284,8 +326,11 @@ internal sealed class GameAuraReader : IDisposable
                 {
                     _watched.Clear();
                     _recasts.Clear();
+                    _applied.Clear();
+                    _monsters = new Dictionary<int, string>();
+                    _monstersReadAt = 0;
+                    _room++;
                 }
-                _monstersReadAt = 0;
                 return;
             }
             IEnumerable<JToken> entries;
@@ -304,13 +349,18 @@ internal sealed class GameAuraReader : IDisposable
                     string caster = Plain(anim["cInf"]), targets = Plain(anim["tInf"]);
                     if (caster.Length == 0 || targets.Length == 0)
                         continue;
+                    // Two casters hitting one target in the same packet: which of them applied a
+                    // caster-less aura can't be told, so it stays unnamed.
                     foreach (string target in targets.Split(','))
-                        byAnim[target] = caster;
+                        byAnim[target] = byAnim.TryGetValue(target, out string? other) && other != caster ? string.Empty : caster;
                 }
             }
 
+            double wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             lock (_gate)
             {
+                if (_applied.Count > 2000)
+                    _applied.Clear();
                 foreach (JToken entry in entries)
                 {
                     string target = Plain(entry["tInf"]), entryCmd = Plain(entry["cmd"]);
@@ -329,7 +379,12 @@ internal sealed class GameAuraReader : IDisposable
                         // A new application with no caster, or the aura ending, drops what was kept: an
                         // old caster must not be shown for a later application.
                         if (entryCmd.StartsWith("aura+", StringComparison.Ordinal) && caster.Length > 0)
+                        {
                             _watched[target + "|" + name] = (caster, via);
+                            // Only a caster the aura packet itself names counts as an application time.
+                            if (via == "packet")
+                                _applied[target + "|" + name + "|" + caster.Replace(':', '|')] = wall;
+                        }
                         else if (entryCmd.StartsWith("aura+", StringComparison.Ordinal) || entryCmd.StartsWith("aura-", StringComparison.Ordinal))
                             _watched.Remove(target + "|" + name);
                     }
@@ -381,13 +436,35 @@ internal sealed class GameAuraReader : IDisposable
         }
     }
 
-    private long? Long(string path)
+    // False when the game gave no answer; true with a null value when it answered null.
+    private bool TryLong(string path, out long? value)
     {
+        value = null;
         JToken? token = Token(path);
         if (token is null)
-            return null;
-        double value = Number(token, double.NaN);
-        return double.IsNaN(value) ? null : (long)value;
+            return false;
+        double number = Number(token, double.NaN);
+        if (!double.IsNaN(number))
+            value = (long)number;
+        return true;
+    }
+
+    // Who the leaf belongs to: "m:<MonMapID>" or "p:<entID>", null when there is none (no target).
+    private bool TrySubject(string leaf, out long? mapId, out string? key)
+    {
+        key = null;
+        if (!TryLong(leaf + ".MonMapID", out mapId))
+            return false;
+        if (mapId is not null)
+        {
+            key = "m:" + mapId;
+            return true;
+        }
+        if (!TryLong(leaf + ".entID", out long? entId))
+            return false;
+        if (entId is not null)
+            key = "p:" + entId;
+        return true;
     }
 
     private string Text(string path) => Plain(Token(path));

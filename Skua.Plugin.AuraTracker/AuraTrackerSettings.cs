@@ -55,7 +55,10 @@ public sealed class AuraTrackerSettings
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-                File.WriteAllText(_file, JsonConvert.SerializeObject(_values, Formatting.Indented));
+                // Written beside the file and swapped in whole: a write cut short never leaves half a file.
+                string temp = _file + ".tmp";
+                File.WriteAllText(temp, JsonConvert.SerializeObject(_values, Formatting.Indented));
+                File.Move(temp, _file, overwrite: true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
