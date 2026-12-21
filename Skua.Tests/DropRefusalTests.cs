@@ -17,6 +17,7 @@ public class DropRefusalTests
         public readonly List<InventoryItem> Inventory = new();
         public readonly List<InventoryItem> Bank = new();
         public int FreeSlots = 10;
+        public int BankReads;
         public readonly ConcurrentQueue<string> Packets = new();
     }
 
@@ -27,7 +28,7 @@ public class DropRefusalTests
             .Set("FreeSlots", _ => game.FreeSlots)
             .Set("MiscFreeSlots", _ => 0)
             .Set("HasSpaceFor", _ => true));
-        IScriptBank bank = Stub.Of<IScriptBank>(s => s.Set("Items", _ => game.Bank));
+        IScriptBank bank = Stub.Of<IScriptBank>(s => s.Set("Items", _ => { game.BankReads++; return game.Bank; }));
         IScriptSend send = Stub.Of<IScriptSend>(s => s.Set("Packet", a => { game.Packets.Enqueue((string)a![0]!); return null; }));
         return new ScriptDrop(
             new(() => Stub.Of<IFlashUtil>()), new(() => send), new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptWait>()),
@@ -57,6 +58,11 @@ public class DropRefusalTests
         finally { StrongReferenceMessenger.Default.UnregisterAll(drop); }
     }
 
+    // The held quantities are read at most every few seconds (each read serializes the whole bank in Flash); this
+    // stands for that time passing.
+    private static void ExpireHeld(ScriptDrop drop) =>
+        typeof(ScriptDrop).GetField("_held", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(drop, null);
+
     private static void Drop(int id) =>
         StrongReferenceMessenger.Default.Send<ItemDroppedMessage, int>(new(new ItemBase { ID = id, Name = $"Item {id}", Quantity = 1 }), (int)MessageChannels.GameEvents);
 
@@ -74,6 +80,7 @@ public class DropRefusalTests
         Assert.Equal(0, LoopPass(drop, game));
 
         game.Bank.Clear();
+        ExpireHeld(drop);
         Assert.Equal(1, LoopPass(drop, game));
     });
 
@@ -91,7 +98,29 @@ public class DropRefusalTests
         Assert.Equal(0, LoopPass(drop, game));
 
         stack.Quantity = 290;
+        ExpireHeld(drop);
         Assert.Equal(1, LoopPass(drop, game));
+    });
+
+    // Found on 2026-12-20: with a big bank, every pass read the whole bank again for every refused drop, and the
+    // game fell to 2-5 fps the longer the script ran.
+    [Fact]
+    public void RefusedDrops_ReadTheBankOnceWhileTheQuantitiesAreFresh() => Run((drop, game) =>
+    {
+        int[] ids = { 910010, 910011, 910012 };
+        foreach (int id in ids)
+        {
+            game.Bank.Add(new InventoryItem { ID = id, Name = $"Banked {id}", Quantity = 1 });
+            Drop(id);
+        }
+        Assert.Equal(ids.Length, LoopPass(drop, game));
+        foreach (int id in ids)
+            Refuse(id);
+
+        int reads = game.BankReads;
+        for (int pass = 0; pass < 5; pass++)
+            Assert.Equal(0, LoopPass(drop, game));
+        Assert.True(game.BankReads - reads <= 1, $"bank read {game.BankReads - reads} times in 5 passes");
     });
 
     [Fact]

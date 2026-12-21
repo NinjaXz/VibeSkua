@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
 using Skua.Core.Interfaces;
@@ -138,10 +139,45 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         return new(bag, misc, Held(id));
     }
 
-    private int Held(int id) =>
-        (Inventory.Items?.Find(i => i.ID == id)?.Quantity ?? 0)
-        + (Bank.Items?.Find(i => i.ID == id)?.Quantity ?? 0)
-        + (TempInv.Items?.Find(i => i.ID == id)?.Quantity ?? 0);
+    // Reading the inventory, bank and temp items makes Flash serialize each whole list on the game's UI thread, so
+    // the quantities are read at most once per HeldSnapshotAge, not for every refused drop on every pass. With a big
+    // bank and drops that stay refused, the per-drop reads took most of the UI thread and the game fell to 2-5 fps.
+    private static readonly TimeSpan HeldSnapshotAge = TimeSpan.FromSeconds(5);
+    private sealed record HeldSnapshot(Dictionary<int, int> Quantities, long Taken);
+    // Swapped whole, never locked: a refusal is recorded on the UI thread, and a lock held across a Flash read from
+    // the drop loop would deadlock it.
+    private volatile HeldSnapshot? _held;
+
+    private int Held(int id)
+    {
+        HeldSnapshot? snapshot = _held;
+        if (snapshot is null || Stopwatch.GetElapsedTime(snapshot.Taken) > HeldSnapshotAge)
+            _held = snapshot = TakeHeldSnapshot();
+        return snapshot.Quantities.GetValueOrDefault(id);
+    }
+
+    private HeldSnapshot TakeHeldSnapshot()
+    {
+        Dictionary<int, int> held = new();
+        // Like the old per-item Find: the first entry of an ID in each list counts.
+        void Add(IEnumerable<ItemBase>? items)
+        {
+            if (items is null)
+                return;
+            HashSet<int> seen = new();
+            foreach (ItemBase item in items)
+            {
+                if (seen.Add(item.ID))
+                    held[item.ID] = held.GetValueOrDefault(item.ID) + item.Quantity;
+            }
+        }
+
+        long taken = Stopwatch.GetTimestamp();
+        Add(Inventory.Items);
+        Add(Bank.Items);
+        Add(TempInv.Items);
+        return new(held, taken);
+    }
 
     private void PickupEach(IEnumerable<ItemBase> drops)
     {
@@ -393,6 +429,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         }
 
         recipient._refusedIDs.TryRemove(message.ItemID, out _);
+        recipient._held = null; // the held quantity just changed
         recipient._currentDropInfos.Remove(d => d.ID == message.ItemID);
         recipient.OnPropertyChanged(nameof(recipient.CurrentDropInfos));
         recipient.OnPropertyChanged(nameof(recipient.CurrentDrops));
@@ -401,6 +438,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     private void ClearDrops(ScriptDrop recipient, LogoutMessage message)
     {
         recipient._refusedIDs.Clear();
+        recipient._held = null;
         recipient._currentDropInfos.Clear();
         recipient.OnPropertyChanged(nameof(recipient.CurrentDropInfos));
         recipient.OnPropertyChanged(nameof(recipient.CurrentDrops));
