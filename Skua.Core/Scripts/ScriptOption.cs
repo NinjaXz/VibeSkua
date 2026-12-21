@@ -199,22 +199,27 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     [ObservableProperty]
     private bool _watchdogDiscordAlerts = true;
 
+    private const string MixerVolumePath = "world.rootClass.mixer.soundTransform.volume";
+    // The game's volume before headless mode muted it; null when it could not be read.
+    private double? _volumeBeforeHeadless;
+
+    // Frame rate and quality are limited by the client window, which saves the account's own settings and gives them
+    // back when headless mode ends (it used to force 30 fps and HIGH quality here).
     partial void OnHeadlessModeChanged(bool value)
     {
         try
         {
             if (value)
             {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 2);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "LOW");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 0);
+                try { _volumeBeforeHeadless = _lazyFlash.Value.GetGameObject<double?>(MixerVolumePath); }
+                catch { _volumeBeforeHeadless = null; }
+                _lazyFlash.Value.Call("setGameObject", MixerVolumePath, 0);
                 Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
             }
-            else
+            else if (_volumeBeforeHeadless is { } volume)
             {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 30);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "HIGH");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 1);
+                _lazyFlash.Value.Call("setGameObject", MixerVolumePath, volume);
+                _volumeBeforeHeadless = null;
             }
         }
         catch { }

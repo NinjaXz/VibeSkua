@@ -119,55 +119,66 @@ public partial class MainWindow : Window
     private DispatcherTimer? _tabTitleSyncTimer;
     private bool _isFlashLoaded;
     private bool _isTitleBarPermanentlyHidden = false;
-    private const int HiddenFps = 2;
+    private const int LimitedFps = 2;
     private bool _isHiddenTab;
-    // What the game was set to before this tab was hidden; null when it wasn't changed.
+    // What the game was set to before it was limited (hidden tab or headless mode); null when it wasn't changed.
     private int? _ownFps;
     private string? _ownQuality;
+
+    private bool IsGraphicsLimited => _isHiddenTab || _options.HeadlessMode;
 
     private void SetHiddenTab(bool hidden)
     {
         if (hidden == _isHiddenTab)
             return;
 
-        try
-        {
-            if (!_options.HeadlessMode)
-            {
-                if (_ownFps is { } fps)
-                    _flash.SetGameObject("stage.frameRate", fps);
-                if (_ownQuality is { } quality)
-                    _flash.SetGameObject("stage.quality", quality);
-            }
-        }
-        catch { }
-        _ownFps = null;
-        _ownQuality = null;
         _isHiddenTab = hidden;
-
-        LimitHiddenTab();
+        UpdateGraphicsLimit();
         if (hidden)
             Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
     }
 
     /// <summary>
-    /// Limits how much a client behind another tab draws. A client the user can see always keeps the account's own
-    /// graphics settings. Also runs every second: the game goes back to its own frame rate and quality on a login and
-    /// when its settings change.
+    /// Applies or lifts the graphics limit after the tab was hidden or shown, or headless mode was switched. Both
+    /// share one limit, so the account's own frame rate and quality are saved once and given back when neither applies.
     /// </summary>
-    private void LimitHiddenTab()
+    private void UpdateGraphicsLimit()
     {
-        // Headless mode has its own limits
-        if (!_isHiddenTab || _options.HeadlessMode)
+        if (IsGraphicsLimited)
+        {
+            LimitGraphics();
+            return;
+        }
+
+        try
+        {
+            if (_ownFps is { } fps)
+                _flash.SetGameObject("stage.frameRate", fps);
+            if (_ownQuality is { } quality)
+                _flash.SetGameObject("stage.quality", quality);
+        }
+        catch { }
+        _ownFps = null;
+        _ownQuality = null;
+    }
+
+    /// <summary>
+    /// Limits how much a client behind another tab, or in headless mode, draws. A client the user can see always keeps
+    /// the account's own graphics settings. Also runs every second: the game goes back to its own frame rate and
+    /// quality on a login and when its settings change, and that newer setting is the one given back later.
+    /// </summary>
+    private void LimitGraphics()
+    {
+        if (!IsGraphicsLimited)
             return;
 
         try
         {
             int fps = _flash.GetGameObject<int>("stage.frameRate");
-            if (fps > HiddenFps)
+            if (fps > LimitedFps)
             {
                 _ownFps = fps;
-                _flash.SetGameObject("stage.frameRate", HiddenFps);
+                _flash.SetGameObject("stage.frameRate", LimitedFps);
             }
 
             if (_flash.GetGameObject<string>("stage.quality") is { Length: > 0 } quality
@@ -380,6 +391,7 @@ public partial class MainWindow : Window
                         bool isHeadless = _options.HeadlessMode;
                         if (HeadlessOverlay != null) HeadlessOverlay.IsVisible = isHeadless;
                         if (FlashHost != null) FlashHost.IsVisible = !isHeadless && _isFlashLoaded;
+                        UpdateGraphicsLimit();
                     });
                 }
             };
@@ -420,7 +432,7 @@ public partial class MainWindow : Window
         DateTime shownClassRead = DateTime.MinValue;
         _tabTitleSyncTimer.Tick += (s, ev) =>
         {
-            LimitHiddenTab();
+            LimitGraphics();
             try
             {
                 var bot = Ioc.Default.GetRequiredService<IScriptInterface>();
