@@ -1,3 +1,4 @@
+using Newtonsoft.Json.Linq;
 using Skua.Core.Interfaces;
 
 namespace ButlerV5;
@@ -212,11 +213,17 @@ public class Broadcaster
             if (string.IsNullOrEmpty(username))
                 return false;
 
+            // One call for all of it: this runs 4 times a second in every client, and each
+            // separate read took its own turn on the game's UI thread.
+            JArray? game = _bot.Flash.GetGameObjects(GamePaths);
+            if (game is null)
+                return false;
+
             // Mid-transition the map reports unloaded or a bogus name ("-1"); keep the
             // previous file contents until the new map has settled.
-            IScriptMap? map = _bot.Map;
-            string mapName = map?.Name?.ToLowerInvariant() ?? "";
-            if (map?.Loaded != true || string.IsNullOrEmpty(mapName) || mapName == "-1")
+            string mapName = Text(game, 0)?.ToLowerInvariant() ?? "";
+            bool mapLoaded = !Flag(game, 1).GetValueOrDefault() && game[2].Type == JTokenType.Null;
+            if (!mapLoaded || string.IsNullOrEmpty(mapName) || mapName == "-1")
                 return false;
 
             // Hysteresis: report attacking immediately (passive followers engage fast),
@@ -224,13 +231,14 @@ public class Broadcaster
             // fight with 1-3s gaps between pulls; a short window flipped attacking (and
             // rewrote the file) on every gap. 4s merges a farming streak into one
             // continuous "attacking", so it only drops on a genuine sustained stop.
-            bool rawAttacking = player.InCombat || player.HasTarget;
+            bool rawAttacking = Text(game, 3) == "2" || player.HasTarget;
 
-            string server = GameServer.CurrentName(_bot); // server NAME, not IP (sock7 is shared)
+            // server NAME, not IP (sock7 is shared)
+            string server = Text(game, 4)?.Trim() is { Length: > 0 } serverName ? serverName : GameServer.CurrentName(_bot);
 
             // AQW stores the "Enable Goto" social preference here. A nullable read
             // distinguishes a transient Flash read failure from an actual false value.
-            bool? gotoEnabled = _bot.Flash.GetGameObject<bool?>("uoPref.bGoto");
+            bool? gotoEnabled = Flag(game, 5);
 
             // CurrentClass scans inventory; retain the existing sampling cadence.
             bool checkClass;
@@ -248,9 +256,9 @@ public class Broadcaster
                 try { className = player.CurrentClass?.Name; }
                 catch { }
             }
-            string fullName = SafeGet(() => map?.FullName) ?? "";
-            string cell = player.Cell ?? "Enter";
-            string pad = player.Pad ?? "Spawn";
+            string fullName = Text(game, 6)?.Trim().Split(' ').Last() ?? "";
+            string cell = Text(game, 7) ?? "";
+            string pad = Text(game, 8) ?? "";
             string following = SafeGet(_followingProvider) ?? "";
             string? scriptName = SafeGet(_scriptNameProvider);
             string declined = SafeGet(_declinedProvider) ?? "";
@@ -330,6 +338,30 @@ public class Broadcaster
             return false;
         }
     }
+
+    private static readonly string[] GamePaths =
+    {
+        "world.strMapName",
+        "world.mapLoadInProgress",
+        "mcConnDetail.stage.frameRate", // null unless the loading screen is on the stage
+        "world.myAvatar.dataLeaf.intState",
+        "objServerInfo.sName",
+        "uoPref.bGoto",
+        "ui.mcInterface.areaList.title.t1.text",
+        "world.strFrame",
+        "world.strPad",
+    };
+
+    private static string? Text(JArray values, int index) =>
+        values[index].Type == JTokenType.Null ? null : values[index].ToString();
+
+    private static bool? Flag(JArray values, int index) =>
+        values[index].Type switch
+        {
+            JTokenType.Boolean => (bool)values[index],
+            JTokenType.Integer => (int)values[index] != 0,
+            _ => null,
+        };
 
     /// <summary>Written on logout, in-client shutdown (ProcessExit) and plugin unload.</summary>
     public void WriteOffline()

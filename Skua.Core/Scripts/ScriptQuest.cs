@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
+using Newtonsoft.Json;
 using Skua.Core.Flash;
 using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
@@ -71,8 +72,26 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
 
     public int RegisterCompleteInterval { get; set; } = 2000;
 
-    [ObjectBinding("world.questTree", Default = "new()")]
-    private Dictionary<int, Quest> _quests = new();
+    private readonly FlashListReader _questsReader = new("world.questTree", "quests");
+
+    // Parsed again on every read: scripts get quests they can change without changing the next read.
+    public Dictionary<int, Quest> Quests
+    {
+        get
+        {
+            try
+            {
+                string? json = _questsReader.ReadJson(Flash);
+                return string.IsNullOrWhiteSpace(json) || json is "null" or "undefined"
+                    ? new()
+                    : JsonConvert.DeserializeObject<Dictionary<int, Quest>>(json) ?? new();
+            }
+            catch
+            {
+                return new();
+            }
+        }
+    }
 
     private List<Quest>? _cachedTree;
     private int _lastTreeUpdate;

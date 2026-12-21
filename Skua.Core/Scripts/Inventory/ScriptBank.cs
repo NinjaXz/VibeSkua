@@ -54,8 +54,22 @@ public partial class ScriptBank : IScriptBank
 
     public bool Loaded { get; set; } = false;
 
-    [ObjectBinding("world.bankinfo.items", Default = "new()")]
-    private List<InventoryItem> _items = new();
+    private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.bankinfo.items", i => i.Clone());
+
+    public List<InventoryItem> Items
+    {
+        get
+        {
+            try
+            {
+                return _itemsReader.Read(Flash) ?? new();
+            }
+            catch
+            {
+                return new();
+            }
+        }
+    }
 
     [ObjectBinding("world.myAvatar.objData.iBankSlots")]
     private int _slots;

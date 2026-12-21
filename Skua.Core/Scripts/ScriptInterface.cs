@@ -316,8 +316,9 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                 _limit.LimitedRun("gameState", _gameStateDelay, () =>
                 {
-                    currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
-                    currentPlaying = currentInGame && Player.Alive;
+                    // An avatar that is alive is in a loaded world, so while playing this is one Flash call, not four.
+                    currentPlaying = Player.Alive;
+                    currentInGame = currentPlaying || (Flash.IsWorldLoaded && Player.LoggedIn);
                 });
 
                 // Track connected gameplay regardless of whether a script is running.

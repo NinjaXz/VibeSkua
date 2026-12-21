@@ -83,17 +83,17 @@ public partial class ScriptInventory : IScriptInventory
         Logger.DebugLog(message);
     }
 
+    private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.myAvatar.items", i => i.Clone());
+
     // The items, or null when the read failed while the game holds items. A game with no items yet (logging in) gives
     // an empty list, not a failure.
     private List<InventoryItem>? ReadItems(out string? failure)
     {
         failure = null;
-        string? json;
         try
         {
-            json = Flash.GetGameObject("world.myAvatar.items");
-            if (!string.IsNullOrWhiteSpace(json) && json != "null" && json != "undefined")
-                return JsonConvert.DeserializeObject<List<InventoryItem>>(json) ?? new();
+            if (_itemsReader.Read(Flash) is { } items)
+                return items;
         }
         catch (OperationCanceledException)
         {
