@@ -303,6 +303,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
         bool wasPlaying = false;
         bool currentInGame = false;
         bool currentPlaying = false;
+        int currentState = 0;
         string? statsClassName = null;
         int statsClassId = 0;
 
@@ -317,7 +318,9 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                 _limit.LimitedRun("gameState", _gameStateDelay, () =>
                 {
                     // An avatar that is alive is in a loaded world, so while playing this is one Flash call, not four.
-                    currentPlaying = Player.Alive;
+                    // The rest and options checks below use this same read instead of reading the state again.
+                    currentState = Player.State;
+                    currentPlaying = currentState > 0;
                     currentInGame = currentPlaying || (Flash.IsWorldLoaded && Player.LoggedIn);
                 });
 
@@ -364,14 +367,9 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                     if (currentPlaying)
                     {
-                        if (Options.RestPackets)
-                        {
-                            _limit.LimitedRun("restCheck", _stateDelay, () =>
-                            {
-                                if (!Player.InCombat)
-                                    _limit.LimitedRun("rest", 1200, () => Send.Packet("%xt%zm%restRequest%1%%"));
-                            });
-                        }
+                        // State 2 is in combat (Player.InCombat), read at most 250 ms ago above.
+                        if (Options.RestPackets && currentState != 2)
+                            _limit.LimitedRun("rest", 1200, () => Send.Packet("%xt%zm%restRequest%1%%"));
 
                         _limit.LimitedRun("opts", 250, CheckOptions);
                     }
@@ -425,13 +423,11 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     // default-value overload: it turns a saved false into the default. Unsaved, the model default is true.
     private bool WatchdogEnabled => _settingsService.Get<bool>("ReloginWatchdog");
 
+    // Called only while the player is alive in a loaded world (the timer's state read of this pass).
     private void CheckOptions()
     {
         if (Options.LagKiller)
             Flash.Call("killLag", true);
-
-        if (!Player.Playing)
-            return;
 
         if (Options.Magnetise)
             Flash.Call("magnetize");
