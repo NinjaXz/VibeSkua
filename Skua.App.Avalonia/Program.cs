@@ -52,7 +52,21 @@ internal static class Program
         }
 
         InitializeAssemblyResolvers();
+        if (args is [CompilerWorkerArgument])
+        {
+            RunCompilerWorker();
+            return;
+        }
         RunApp(args);
+    }
+
+    // Repeated here because reading it from Skua.Core would need the resolvers before they are set.
+    private const string CompilerWorkerArgument = "--compile-worker";
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunCompilerWorker()
+    {
+        Skua.Core.CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
     }
 
     private static void LogEmbeddedProcessEvent(string eventName)
@@ -171,6 +185,8 @@ internal static class Program
         try
         {
             ClientFileSources.EnsureInitialized();
+            // The 64-bit program in the app folder; a 32-bit client runs the same files from x86\ and finds it here too.
+            Skua.Core.CompilerWorker.ExecutablePath = Path.Combine(AppContext.BaseDirectory, "VibeSkua.exe");
             System.Threading.Tasks.Task.Run(() => Skua.App.Avalonia.Flash.FlashUtil.PreloadSwf());
             VelopackApp.Build().Run();
             if (Skua.Shared.Avalonia.Utils.AppShortcutHelper.IsInstalled())
