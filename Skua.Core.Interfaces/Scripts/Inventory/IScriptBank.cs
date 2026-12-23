@@ -79,9 +79,7 @@ public interface IScriptBank : ICheckInventory<InventoryItem>, ILimitedInventory
     /// <returns><see langword="true"/> if the item was moved to the inventory.</returns>
     bool ToInventory(string name)
     {
-        if (TryGetItem(name, out InventoryItem? item))
-            ToInventory(item!);
-        return false;
+        return TryGetItem(name, out InventoryItem? item) && ToInventory(item!);
     }
 
     /// <summary>
@@ -91,9 +89,7 @@ public interface IScriptBank : ICheckInventory<InventoryItem>, ILimitedInventory
     /// <returns><see langword="true"/> if the item was moved to the inventory.</returns>
     bool ToInventory(int id)
     {
-        if (TryGetItem(id, out InventoryItem? item))
-            ToInventory(item!);
-        return false;
+        return TryGetItem(id, out InventoryItem? item) && ToInventory(item!);
     }
 
     /// <summary>
