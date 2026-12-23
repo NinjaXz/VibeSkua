@@ -181,4 +181,48 @@ public class DropRefusalTests
         StrongReferenceMessenger.Default.Send<ItemSoldMessage, int>(new(id, 300, 0, 0, false), (int)MessageChannels.GameEvents);
         Assert.Equal(1, LoopPass(drop, game));
     });
+
+    // Sourcery on #82, kept as is: with the bank not loaded, "already in your bank" looks like "bag full", so the drop
+    // is retried when a slot frees. Bounded: one request per freed slot, never on every pass.
+    [Fact]
+    public void With_the_bank_not_loaded_a_banked_drop_costs_at_most_one_request_per_freed_slot() => Run((drop, game) =>
+    {
+        const int id = 910020; // in the bank, but the bank was never loaded: it reads empty
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        Assert.Equal(0, LoopPass(drop, game));
+
+        game.FreeSlots += 1;
+        ExpireHeld(drop);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        for (int pass = 0; pass < 5; pass++)
+            Assert.Equal(0, LoopPass(drop, game));
+
+        game.FreeSlots += 1;
+        ExpireHeld(drop);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
+
+    // Sourcery on #82, kept as is: a unique item is refused whether it sits in the bank or in the inventory, so moving
+    // it between the two (same total) is no reason to ask again.
+    [Fact]
+    public void Moving_a_refused_item_between_bank_and_inventory_does_not_resend_it() => Run((drop, game) =>
+    {
+        const int id = 910021;
+        game.Bank.Add(new InventoryItem { ID = id, Name = "Unique", Quantity = 1 });
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+
+        game.Bank.Clear();
+        game.Inventory.Add(new InventoryItem { ID = id, Name = "Unique", Quantity = 1 });
+        ExpireHeld(drop);
+        Assert.Equal(0, LoopPass(drop, game));
+
+        game.Inventory.Clear(); // sold or used up: the total changed, so it is asked again
+        ExpireHeld(drop);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
 }
