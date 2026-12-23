@@ -17,9 +17,22 @@ internal static class Program
 {
     private static string? _embeddedLifecycleLogPath;
 
+    // One taskbar group for every client window: the 64-bit host and the 32-bit clients run from
+    // different .exe files, and without an explicit ID Windows groups taskbar buttons per .exe.
+    // The Manager keeps its own group (it sets no ID).
+    internal const string TaskbarAppId = "VibeSkua";
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     [STAThread]
     public static void Main(string[] args)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            try { SetCurrentProcessExplicitAppUserModelID(TaskbarAppId); } catch { }
+        }
+
         if (args.Any(argument => string.Equals(argument, "--embed", StringComparison.OrdinalIgnoreCase)))
         {
             try
@@ -39,7 +52,22 @@ internal static class Program
         }
 
         InitializeAssemblyResolvers();
+        if (args is [CompilerWorkerArgument])
+        {
+            RunCompilerWorker();
+            return;
+        }
+        PreloadOwnNativeLibraries();
         RunApp(args);
+    }
+
+    // Repeated here because reading it from Skua.Core would need the resolvers before they are set.
+    private const string CompilerWorkerArgument = "--compile-worker";
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunCompilerWorker()
+    {
+        Skua.Core.CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
     }
 
     private static void LogEmbeddedProcessEvent(string eventName)
@@ -152,12 +180,37 @@ internal static class Program
         };
     }
 
+    /// <summary>
+    /// Loads the app's own native libraries by full path before anything asks for them by name: Windows then gives that
+    /// copy to every later request by name instead of searching. Git for Windows puts older 32-bit copies of all three
+    /// on PATH, which a 32-bit client found first and failed to start with ("libSkiaSharp 88.1 is incompatible"); a
+    /// 64-bit process skips them only because they are 32-bit. ANGLE is used only when the graphics card draws the
+    /// windows, so it is not loaded otherwise. Separate from <see cref="InitializeAssemblyResolvers"/>: it uses
+    /// Skua.Shared.Avalonia, which only the resolvers find.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PreloadOwnNativeLibraries()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, "Assemblies", "runtimes", Environment.Is64BitProcess ? "win-x64" : "win-x86", "native");
+        List<string> names = ["libSkiaSharp.dll", "libHarfBuzzSharp.dll"];
+        if (Skua.Shared.Avalonia.Utils.UiRendering.UseGpu)
+            names.Add("av_libglesv2.dll");
+        foreach (string name in names)
+        {
+            string path = Path.Combine(directory, name);
+            if (File.Exists(path) && !NativeLibrary.TryLoad(path, out _))
+                System.Diagnostics.Trace.WriteLine($"Could not load {path}.");
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void RunApp(string[] args)
     {
         try
         {
             ClientFileSources.EnsureInitialized();
+            // The 64-bit program in the app folder; a 32-bit client runs the same files from x86\ and finds it here too.
+            Skua.Core.CompilerWorker.ExecutablePath = Path.Combine(AppContext.BaseDirectory, "VibeSkua.exe");
             System.Threading.Tasks.Task.Run(() => Skua.App.Avalonia.Flash.FlashUtil.PreloadSwf());
             VelopackApp.Build().Run();
             if (Skua.Shared.Avalonia.Utils.AppShortcutHelper.IsInstalled())
@@ -179,8 +232,12 @@ internal static class Program
             .UsePlatformDetect()
             .With(new Win32PlatformOptions
             {
-                RenderingMode = new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
-                CompositionMode = new[] { Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface }
+                RenderingMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software]
+                    : [Win32RenderingMode.Software],
+                CompositionMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface]
+                    : [Win32CompositionMode.RedirectionSurface]
             });
 #if DEBUG
         builder = builder.WithDeveloperTools();

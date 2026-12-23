@@ -181,8 +181,12 @@ internal static class Program
             .UsePlatformDetect()
             .With(new Win32PlatformOptions
             {
-                RenderingMode = new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
-                CompositionMode = new[] { Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface }
+                RenderingMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software]
+                    : [Win32RenderingMode.Software],
+                CompositionMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface]
+                    : [Win32CompositionMode.RedirectionSurface]
             });
 #if DEBUG
         builder = builder.WithDeveloperTools();

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Skua.Core;
 using Skua.Core.Models;
 using Skua.Core.Services;
 using Skua.Shared.Avalonia.Services;
@@ -62,6 +63,13 @@ public static class Program
                 Console.Write(settings.Get<string>(args[1]));
                 return 0;
             }
+            case CompilerWorker.Argument:
+            {
+                CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
+                return 0;
+            }
+            case PluginHost.Argument:
+                return PluginHost.Run();
             case "data-dir":
             {
                 Console.Write(ClientFileSources.SkuaDIR);
