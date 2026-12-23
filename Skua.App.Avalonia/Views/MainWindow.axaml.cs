@@ -587,6 +587,13 @@ public partial class MainWindow : Window
         return true;
     }
 
+    // Login, logout and server-change requests run off the window thread; a login waits for the logouts sent before it.
+    private readonly Skua.Core.Utils.SessionCommands _sessionCommands = new();
+
+    private void RunLogoutCommand(Action logout) => _sessionCommands.RunLogout(logout);
+
+    private void RunLoginCommand(Action login) => _sessionCommands.RunLogin(login);
+
     private IntPtr WindowSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, nuint uIdSubclass, IntPtr dwRefData)
     {
         if (uMsg == WM_NCACTIVATE)
@@ -683,23 +690,34 @@ public partial class MainWindow : Window
         }
         else if (uMsg == WM_SKUA_LOGIN)
         {
-            Task.Run(() => 
+            // wParam 1: log in again, also when already in the game
+            bool again = wParam.ToInt32() == 1;
+            RunLoginCommand(() =>
             {
-                var options = Ioc.Default.GetRequiredService<IScriptOption>();
-                var servers = Ioc.Default.GetRequiredService<IScriptServers>();
-                string targetServer = string.IsNullOrWhiteSpace(options.ReloginServer) ? "Twilly" : options.ReloginServer;
-                servers.Relogin(targetServer);
+                IScriptInterface bot = Ioc.Default.GetRequiredService<IScriptInterface>();
+                Skua.Core.Utils.SessionCommands.LoginFromRequest(Ioc.Default.GetRequiredService<IScriptServers>(), bot.Player,
+                    Ioc.Default.GetRequiredService<IScriptOption>(), bot.Log, again);
             });
             return IntPtr.Zero;
         }
         else if (uMsg == 0x0400 + 448) // WM_SKUA_LOGOUT
         {
-            Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+            RunLogoutCommand(() =>
+            {
+                try
+                {
+                    Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"Army Control logout failed: {ex.GetType().Name}: {ex.Message}");
+                }
+            });
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_CHANGE_SERVER)
         {
-            Task.Run(() =>
+            RunLoginCommand(() =>
             {
                 try
                 {

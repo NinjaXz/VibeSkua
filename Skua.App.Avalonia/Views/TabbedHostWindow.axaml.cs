@@ -120,7 +120,9 @@ public partial class TabbedHostWindow : Window
     public static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1157,27 +1159,22 @@ public partial class TabbedHostWindow : Window
     private const int WM_SKUA_JUMP_PLAYER = 0x0400 + 457;
     private const int WM_SKUA_AUTO_ATTACK = 0x0400 + 459;
 
-    private void OnArmySchedulerStart(ScriptSchedulerViewModel.ArmySchedulerMessage m)
+    private async void OnArmySchedulerStart(ScriptSchedulerViewModel.ArmySchedulerMessage m)
     {
         m.Handled = true;
         try
         {
             var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
 
-            int notLoggedInCount = 0;
-            foreach (var info in _tabs.Values)
-            {
-                if (info.ChildHwnd != IntPtr.Zero)
-                {
-                    IntPtr res = SendMessage(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero);
-                    if (res.ToInt32() == 0)
-                        notLoggedInCount++;
-                }
-            }
+            // Asked off the window thread and all at once, each with a limit: clients that stopped answering cost one
+            // limit in all, and the window stays responsive meanwhile.
+            IntPtr[] children = _tabs.Values.Select(info => info.ChildHwnd).Where(hwnd => hwnd != IntPtr.Zero).ToArray();
+            bool[] loggedIn = await Task.WhenAll(children.Select(hwnd => Task.Run(() => IsChildLoggedIn(hwnd))));
+            int notLoggedInCount = loggedIn.Count(answer => !answer);
 
             if (notLoggedInCount > 0)
             {
-                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in. Please log them in first.", "Army Scheduler Error");
+                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in or not responding. Please log them in first.", "Army Scheduler Error");
                 return;
             }
 
@@ -1192,6 +1189,12 @@ public partial class TabbedHostWindow : Window
             dialogService.ShowMessageBox("Army Scheduler payload has been broadcasted. All active accounts will now seamlessly rebuild their queues and begin executing the playlist.", "Army Scheduler Started");
         }
         catch { }
+    }
+
+    private static bool IsChildLoggedIn(IntPtr childHwnd)
+    {
+        IntPtr answered = SendMessageTimeout(childHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
+        return answered != IntPtr.Zero && loggedIn.ToInt32() != 0;
     }
 
     private void OnArmySchedulerStop(ScriptSchedulerViewModel.ArmySchedulerStopMessage m)
@@ -4706,7 +4709,7 @@ public partial class TabbedHostWindow : Window
             foreach (var info in _tabs.Values)
             {
                 if (info.ChildHwnd != IntPtr.Zero)
-                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, new IntPtr(1), IntPtr.Zero);
             }
         });
     }

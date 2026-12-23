@@ -6,6 +6,7 @@ using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models.Servers;
 using Skua.Core.Utils;
+using System.Diagnostics;
 
 namespace Skua.Core.Scripts;
 
@@ -58,6 +59,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     // and each one's "reset login UI" kicks the other's freshly logged-in session.
     private readonly SemaphoreSlim _loginGate = new(1, 1);
     private int _loginLoops;
+    private string _loginStatus = string.Empty;
     public bool IsReloginInProgress => Volatile.Read(ref _loginLoops) > 0;
 
     public string? CachedUsername => _loginInfoSetted && !string.IsNullOrWhiteSpace(_username) ? _username : (!string.IsNullOrWhiteSpace(Player.Username) && Player.Username != "loginInfo.strUsername" ? Player.Username : null);
@@ -481,6 +483,14 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
+        // Claimed atomically: a second relogin, or one started while another login runs, would log out the first one's
+        // session, and its AutoRelogin save and restore could leave auto relogin off.
+        if (Interlocked.Increment(ref _loginLoops) > 1)
+        {
+            Interlocked.Decrement(ref _loginLoops);
+            ReloginLog("Another login is already running; not starting a relogin.");
+            return false;
+        }
         bool autoRelogSwitch = Options.AutoRelogin;
         Options.AutoRelogin = false;
         try
@@ -509,13 +519,21 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             try { Flash.Call("killLoginModals"); } catch { }
             ConnectToServer(JsonConvert.SerializeObject(server));
 
-            Wait.ForTrue(() => Player.Playing && Flash.IsWorldLoaded, Options.LoginTimeout / 100);
-            bool connected = Player.Playing;
+            bool connected = WaitForGameEntry(CancellationToken.None).GetAwaiter().GetResult();
+            if (!connected && !IsIntentionalLogout && !Manager.ShouldExit)
+            {
+                // The game server often refuses an account whose previous session just ended
+                ReloginLog($"Could not enter {server.Name} yet; trying again.");
+                DisconnectForRelogin();
+                using CancellationTokenSource retryLimit = new(_reloginRetryLimit);
+                connected = Task.Run(() => EnsureLogin(server.Name, retryLimit.Token)).GetAwaiter().GetResult();
+            }
             ReloginLog(connected ? $"Relogin successful on {server.Name}." : $"Relogin failed on {server.Name}.");
             return connected;
         }
         finally
         {
+            Interlocked.Decrement(ref _loginLoops);
             Options.AutoRelogin = autoRelogSwitch;
         }
     }
@@ -525,7 +543,26 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return Task.Run(() => EnsureRelogin(serverName, CancellationToken.None)).GetAwaiter().GetResult();
     }
 
-    public async Task<bool> EnsureRelogin(CancellationToken token)
+    // Counted from the start: the server list is read before EnsureLogin counts the loop, and a Login All or a relogin
+    // must not start in between.
+    public Task<bool> EnsureRelogin(CancellationToken token) => CountLoginLoop(() => EnsureReloginCore(token));
+
+    public Task<bool> EnsureRelogin(string serverName, CancellationToken token) => CountLoginLoop(() => EnsureReloginCore(serverName, token));
+
+    private async Task<bool> CountLoginLoop(Func<Task<bool>> run)
+    {
+        Interlocked.Increment(ref _loginLoops);
+        try
+        {
+            return await run();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _loginLoops);
+        }
+    }
+
+    private async Task<bool> EnsureReloginCore(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         IsIntentionalLogout = false;
@@ -553,7 +590,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return await EnsureLogin(preferredName, token);
     }
 
-    public async Task<bool> EnsureRelogin(string serverName, CancellationToken token)
+    private async Task<bool> EnsureReloginCore(string serverName, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         IsIntentionalLogout = false;
@@ -709,6 +746,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     private async Task<bool> RunLoginAttempts(string? preferredName, CancellationToken token)
     {
         int tries = 0;
+        int preferredFailures = 0;
         HashSet<string> attemptedServers = new(StringComparer.OrdinalIgnoreCase);
         string? preferredServerName = preferredName;
         try
@@ -752,8 +790,8 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
                 if (!await WaitForServerListReady(token))
                 {
                     ReloginLog($"Attempt {tries}/{Options.ReloginTries}: server list screen not ready.");
-                    if (ReloginFallbackEnabled)
-                        preferredServerName = null;
+                    // The login screen, not the server, failed: the preferred server stays the target.
+                    LeavePreferredServer(serverFailed: false, connected: false);
                     if (tries < Options.ReloginTries)
                         await WaitReloginDelay(token);
                     continue;
@@ -787,38 +825,44 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
                     }
                 }
 
-                // Hardware/Watchdog timeout (15 seconds max) to prevent infinite world loading hangs
-                int watchdogTimeout = Math.Min(15000, Options.LoginTimeout > 0 ? Options.LoginTimeout : 15000);
-                using CancellationTokenSource waitLogin = new(watchdogTimeout);
-                try
-                {
-                    while ((!Player.Playing || !Flash.IsWorldLoaded) && !waitLogin.IsCancellationRequested && !token.IsCancellationRequested)
-                    {
-                        // Abort early if client was disconnected during load
-                        string connDetail = Flash.IsNull("mcConnDetail.stage") ? "null" : (Flash.GetGameObject("mcConnDetail.txtDetail.text", "null") ?? "null");
-                        if (connDetail.Contains("lost") || connDetail.Contains("banned") || connDetail.Contains("closed"))
-                        {
-                            ReloginLog($"Connection dropped during world entry: {connDetail}");
-                            break;
-                        }
-                        await Task.Delay(250, token);
-                    }
-                }
-                catch { }
-
-                if (Player.Playing && Flash.IsWorldLoaded)
+                Stopwatch loginTime = Stopwatch.StartNew();
+                if (await WaitForGameEntry(token))
                 {
                     ReloginLog($"Connected successfully to {targetServer.Name}. World loaded.");
                     return true;
                 }
 
-                ReloginLog($"Attempt {tries}/{Options.ReloginTries} failed on {targetServer.Name}. Watchdog aborting attempt.");
-                if (ReloginFallbackEnabled)
-                    preferredServerName = null;
+                bool connectedAtFailure = IsConnected || _entryConnected;
+                ReloginLog($"Attempt {tries}/{Options.ReloginTries} failed on {targetServer.Name} after {loginTime.Elapsed.TotalSeconds:F0}s ({(connectedAtFailure ? "connected, but the game did not finish loading" : "not connected")}; game says: {_loginStatus}). Watchdog aborting attempt.");
+                LeavePreferredServer(serverFailed: true, connected: connectedAtFailure);
                 DisconnectForRelogin();
 
                 if (tries < Options.ReloginTries)
                     await WaitReloginDelay(token);
+
+                // One failed login says little about the server, and another server separates the account from its
+                // army: the preferred one gets more attempts first (see KeepPreferredServer).
+                void LeavePreferredServer(bool serverFailed, bool connected)
+                {
+                    if (!ReloginFallbackEnabled)
+                        return;
+
+                    if (!string.Equals(targetServer.Name, preferredServerName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        preferredServerName = null;
+                        return;
+                    }
+
+                    if (serverFailed)
+                        preferredFailures++;
+                    if (KeepPreferredServer(preferredFailures, Options.ReloginTries, connected))
+                        attemptedServers.Remove(targetServer.Name ?? string.Empty);
+                    else
+                    {
+                        ReloginLog($"Leaving {targetServer.Name} after {preferredFailures} failed logins; trying another server.");
+                        preferredServerName = null;
+                    }
+                }
             }
         }
         catch { }
@@ -831,14 +875,91 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return false;
     }
 
+    // Whether the last WaitForGameEntry reached the game server, also when the connection dropped later.
+    private bool _entryConnected;
+
+    private static readonly TimeSpan _connectLimit = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan _worldLoadLimit = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan _reloginRetryLimit = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Whether Relogin Fallback tries the preferred server again after <paramref name="failuresOnPreferred"/> failed
+    /// logins on it. A connection that never came up ("Connecting to game server...") is usually the server being busy
+    /// for a moment: it keeps the preferred server for every try but the last. On 2026-12-17 three of seven Army accounts
+    /// left Twilly for Twig after two such failures, and the Army could not reach them. A connection that came up but
+    /// never loaded the game keeps the old limit of two tries.
+    /// </summary>
+    public static bool KeepPreferredServer(int failuresOnPreferred, int reloginTries, bool connected)
+        => failuresOnPreferred < (connected ? 2 : Math.Max(2, reloginTries - 1));
+
+    /// <summary>
+    /// Whether a login that has taken <paramref name="elapsed"/> may go on. Without a connection to the game server
+    /// another attempt is better. With one the game is loading, which takes long on a PC that runs many clients:
+    /// aborting there throws the progress away, and the next attempt is no faster.
+    /// </summary>
+    public static bool IsLoginWaitAllowed(TimeSpan elapsed, bool isConnected, int loginTimeoutMs)
+    {
+        if (!isConnected)
+            return elapsed < _connectLimit;
+
+        TimeSpan chosen = TimeSpan.FromMilliseconds(loginTimeoutMs);
+        return elapsed < (chosen > _worldLoadLimit ? chosen : _worldLoadLimit);
+    }
+
+    /// <summary>Waits for a login that was sent to a game server to end in the game, or to fail.</summary>
+    private async Task<bool> WaitForGameEntry(CancellationToken token)
+    {
+        Stopwatch elapsed = Stopwatch.StartNew();
+        _loginStatus = string.Empty;
+        bool wasConnected = false;
+        _entryConnected = false;
+        TimeSpan? lostAt = null;
+        try
+        {
+            while (!(Player.Playing && Flash.IsWorldLoaded) && !token.IsCancellationRequested && !Manager.ShouldExit)
+            {
+                bool connected = IsConnected;
+                // Once connected the loading limit applies: a short drop gets the grace below, not the connect limit.
+                if (!IsLoginWaitAllowed(elapsed.Elapsed, connected || wasConnected, Options.LoginTimeout))
+                    break;
+
+                if (connected)
+                {
+                    wasConnected = _entryConnected = true;
+                    lostAt = null;
+                }
+                else if (wasConnected)
+                {
+                    lostAt ??= elapsed.Elapsed;
+                    if (elapsed.Elapsed - lostAt > TimeSpan.FromSeconds(2))
+                    {
+                        ReloginLog("The server closed the connection during the login.");
+                        break;
+                    }
+                }
+
+                string connDetail = Flash.IsNull("mcConnDetail.stage") ? "null" : (Flash.GetGameObject("mcConnDetail.txtDetail.text", "null") ?? "null");
+                _loginStatus = connDetail;
+                if (connDetail.Contains("lost") || connDetail.Contains("banned") || connDetail.Contains("closed"))
+                {
+                    ReloginLog($"Connection dropped during world entry: {connDetail}");
+                    break;
+                }
+                await Task.Delay(250, token);
+            }
+        }
+        catch { }
+
+        return Player.Playing && Flash.IsWorldLoaded;
+    }
+
     // Playing turns true before the world is loaded; success means a script can start, so wait for both.
     private async Task<bool> WaitForWorldLoaded(CancellationToken token)
     {
-        int timeoutMs = Math.Min(15000, Options.LoginTimeout > 0 ? Options.LoginTimeout : 15000);
-        using CancellationTokenSource waitWorld = new(timeoutMs);
+        Stopwatch loadTime = Stopwatch.StartNew();
         try
         {
-            while (Player.Playing && !Flash.IsWorldLoaded && !waitWorld.IsCancellationRequested && !token.IsCancellationRequested)
+            while (Player.Playing && !Flash.IsWorldLoaded && IsLoginWaitAllowed(loadTime.Elapsed, IsConnected, Options.LoginTimeout) && !token.IsCancellationRequested)
                 await Task.Delay(250, token);
         }
         catch { }
