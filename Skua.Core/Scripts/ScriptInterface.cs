@@ -12,7 +12,7 @@ using System.Diagnostics;
 
 namespace Skua.Core.Scripts;
 
-public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
+public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDisposable
 {
     private CancellationTokenSource? ScriptInterfaceCTS;
     private readonly Thread ScriptInterfaceThread;
@@ -604,8 +604,6 @@ public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager
 
                         case "loadInventoryBig":
                             _combatUsername = null;
-                            // The game prints "Character load complete" for this packet.
-                            OnCharacterLoadedForHouse();
                             break;
 
                         case "moveToArea":
@@ -613,7 +611,6 @@ public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager
                             Messenger.Send<MapChangedMessage, int>(new(Convert.ToString(data.strMapName)), (int)MessageChannels.GameEvents);
                             Map.FilePath = Convert.ToString(data.strMapFileName);
                             Map.LastMap = Convert.ToString(data.strMapName);
-                            OnMapJoinedForHouse(Convert.ToString(data.strMapName));
                             break;
 
                         case "ct":
@@ -773,7 +770,6 @@ public partial class ScriptInterface : IScriptInterface, IScriptInterfaceManager
                             Options.CustomGuild = string.Empty;
                             Servers.IsIntentionalLogout = false;
                             _waitForLogin = false;
-                            ArmHouseAfterLogin();
                             Messenger.Send<LoginMessage, int>(new(Convert.ToString(data[4])), (int)MessageChannels.GameEvents);
                             break;
 
