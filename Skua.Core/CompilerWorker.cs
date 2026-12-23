@@ -26,6 +26,11 @@ public static class CompilerWorker
     /// <summary>The program that runs <see cref="RunServer"/> when given <see cref="Argument"/>, or null to always compile in this process.</summary>
     public static string? ExecutablePath { get; set; }
 
+    private static int _helperResults;
+
+    /// <summary>How many compiles the helper answered, failed ones included; the client's own compiles don't count.</summary>
+    public static int HelperResults => Volatile.Read(ref _helperResults);
+
     public sealed record Request(int Id, string Source, string OutputPath, bool Debug, string[] References);
 
     /// <param name="Error">The compiler errors, or null when the assembly was written.</param>
@@ -51,7 +56,9 @@ public static class CompilerWorker
                 session.Enter();
             }
 
-            return session.Compile(source, outputPath, debug, references);
+            Result result = session.Compile(source, outputPath, debug, references);
+            Interlocked.Increment(ref _helperResults);
+            return result;
         }
         catch (Exception e)
         {
@@ -188,7 +195,12 @@ public static class CompilerWorker
             {
                 _idleTimer.Dispose();
                 if (!_process.HasExited)
+                {
                     _process.Kill();
+                    // Kill only asks: wait, so a helper that was about to finish cannot move its assembly over the one
+                    // the client's own compile writes next.
+                    _process.WaitForExit(5000);
+                }
             }
             catch (Exception e)
             {

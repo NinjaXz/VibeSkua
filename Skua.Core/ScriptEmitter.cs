@@ -36,6 +36,8 @@ internal static class ScriptEmitter
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
             {
+                // A Lazy keeps its exception: drop it, so a file that becomes readable again is loaded on a later compile.
+                loaded?.TryRemove(path, out _);
             }
         }
         return references;

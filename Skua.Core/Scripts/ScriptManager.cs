@@ -286,6 +286,7 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             }
             ScriptRunning = true;
             _scriptRunId = Guid.NewGuid().ToString("N");
+            _stopBeforeThread = false;
         }
 
         string scriptCorrelationId;
@@ -361,7 +362,6 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             Thread scriptThread = new(() =>
             {
                 Exception? exception = null;
-                ScriptCts = new();
 
 
                 try
@@ -474,6 +474,12 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
 
             lock (_threadLock)
             {
+                // A stop that came while compiling or configuring found no token to cancel: it ends the start here.
+                if (_stopBeforeThread)
+                    throw new OperationCanceledException("The script was stopped before it started.");
+
+                // Made here, not on the script thread: a stop from now on finds it and cancels it.
+                ScriptCts = new();
                 _currentScriptThread = scriptThread;
                 scriptThread.Start();
                 _lastRun = run;
@@ -505,6 +511,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
     // lands in the cleanup after it would end the thread with an unhandled exception and close the client.
     private readonly object _scriptBodyLock = new();
     private Thread? _scriptBodyThread;
+
+    // Set by a stop that came before this run's thread started; guarded by _threadLock.
+    private bool _stopBeforeThread;
 
     private void BeginScriptBody()
     {
@@ -574,6 +583,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         lock (_threadLock)
         {
             scriptCorrelationId = _scriptRunId;
+            // Still compiling or configuring: no thread or token yet, so the start checks this before it runs.
+            if (ScriptRunning && ScriptCts is null)
+                _stopBeforeThread = true;
         }
 
         _diagnostics.RecordEvent("Script", "StopRequested", correlationId: scriptCorrelationId);

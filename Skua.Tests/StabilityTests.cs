@@ -80,7 +80,11 @@ public class StabilityTests : IAsyncLifetime
     public async Task The_compiler_helper_runs_scripts_and_reports_the_same_errors()
     {
         Assert.False(SkuaCompilerErrors("A/BadHere.cs", null, out string here));
+        // Errors are never cached, so this compile runs again; the count shows the helper answered it, not the
+        // client's fallback (which would report the same errors).
+        int helperResults = CompilerWorker.HelperResults;
         Assert.False(SkuaCompilerErrors("A/BadHere.cs", _worker, out string helper));
+        Assert.True(CompilerWorker.HelperResults > helperResults, "The helper did not answer the compile.");
         Assert.Contains("CS", here);
         Assert.Equal(here, helper);
 

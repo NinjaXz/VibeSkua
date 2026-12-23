@@ -477,9 +477,17 @@ public class Compiler : CSharpScriptExecution
         if (SaveGeneratedCode)
             GeneratedClassCode = source;
 
-        CompilerWorker.Result? result = CompilerWorker.TryCompile(source, outputPath, CompileWithDebug, _referencePaths);
+        // Assemblies added through the inherited AddAssemblies go along by their files, as the in-memory compile uses them.
+        HashSet<string> referencePaths = new(_referencePaths, StringComparer.OrdinalIgnoreCase);
+        foreach (PortableExecutableReference reference in References.OfType<PortableExecutableReference>())
+        {
+            if (!string.IsNullOrEmpty(reference.FilePath) && File.Exists(reference.FilePath))
+                referencePaths.Add(reference.FilePath);
+        }
+
+        CompilerWorker.Result? result = CompilerWorker.TryCompile(source, outputPath, CompileWithDebug, referencePaths);
         string? error = result is null
-            ? ScriptEmitter.Emit(source, outputPath, CompileWithDebug, ScriptEmitter.LoadReferences(_referencePaths))
+            ? ScriptEmitter.Emit(source, outputPath, CompileWithDebug, ScriptEmitter.LoadReferences(referencePaths))
             : result.Error;
         if (error is null)
             return true;
