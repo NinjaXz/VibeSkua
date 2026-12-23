@@ -24,6 +24,8 @@ public class EquipTests
         public Func<int, bool> ApplyEquip = _ => true;
         public Action<int>? OnSend;
         public readonly ConcurrentQueue<long> SendTimes = new();
+        // Replaces the single cape when set.
+        public object[]? Items;
 
         public event FlashCallHandler? FlashCall { add { } remove { } }
         public void InitializeFlash() { }
@@ -32,6 +34,8 @@ public class EquipTests
 
         public object? Call(string function, Type type, params object[] args)
         {
+            if (function == "getGameObject" && args.Length > 0 && (string)args[0] == "world.myAvatar.items" && Items is not null)
+                return JsonConvert.SerializeObject(Items);
             if (function == "getGameObject" && args.Length > 0 && (string)args[0] == "world.myAvatar.items")
                 return JsonConvert.SerializeObject(new[] { new { ItemID = CapeId, sName = "Cape", sType = "Cape", sES = "ba", bEquip = Equipped ? 1 : 0, CharItemID = 9, iQty = 1 } });
             if (function == "callGameFunction" && args.Length > 0 && (string)args[0] == "world.sendEquipItemRequest")
@@ -134,6 +138,50 @@ public class EquipTests
             inventory.EquipItem(CapeId);
             Assert.Equal(1, flash.Sends);
             Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(9));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    // Sourcery on #86: the trace quotes server text, and script logs are shown on the remote dashboard as HTML.
+    [Fact]
+    public void Server_text_in_the_equip_trace_cannot_become_markup()
+    {
+        GameFlash flash = new() { ApplyEquip = _ => false };
+        flash.OnSend = _ => SendWarning("<img src=x onerror=alert(1)>");
+        (ScriptInventory inventory, ConcurrentQueue<string> log) = Inventory(flash, () => false);
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Contains(log, line => line.Contains("img src=x"));
+            Assert.DoesNotContain(log, line => line.Contains('<') || line.Contains('>'));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    // Sourcery on #86: a name shared by a class and another item means the class, checked against the server.
+    [Fact]
+    public void A_name_shared_by_a_class_and_another_item_checks_the_class()
+    {
+        GameFlash flash = new()
+        {
+            Items = new object[]
+            {
+                new { ItemID = 10, sName = "Twin", sType = "Item", sES = "None", bEquip = 1, CharItemID = 100, iQty = 1 },
+                new { ItemID = 11, sName = "Twin", sType = "Class", sES = "ar", bEquip = 0, CharItemID = 110, iQty = 1 },
+                new { ItemID = 12, sName = "Other", sType = "Class", sES = "ar", bEquip = 1, CharItemID = 120, iQty = 1 },
+            }
+        };
+        (ScriptInventory inventory, _) = Inventory(flash, () => false);
+        try
+        {
+            Assert.False(inventory.IsEquipped("Twin"));
+            Assert.Equal(12, inventory.EquippedClass?.ID);
         }
         finally
         {

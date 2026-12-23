@@ -17,7 +17,8 @@ public interface IScriptInventory : ICanEquip
     /// the last inventory load), because the client's own flag can fall behind after a class change; falls back to
     /// the client's flag when the server said nothing this session.
     /// </summary>
-    InventoryItem? EquippedClass { get; }
+    /// <remarks>The default (for other implementations) is the client's flag, as before.</remarks>
+    InventoryItem? EquippedClass => Items?.Find(i => i.Category == ItemCategory.Class && i.Equipped);
 
     /// <summary>The current misc capacity, including server overrides; zero on older games.</summary>
     int MiscSlots { get; }

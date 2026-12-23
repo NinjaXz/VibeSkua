@@ -168,8 +168,9 @@ public class ScriptWait : IScriptWait
         return _itemSellEvent.WaitOne((OverrideTimeout ? ItemActionTimeout : timeout) * WAIT_SLEEP);
     }
 
-    // Stops early when the player is not playing or the item is gone, but reports only a real equip: those early
-    // stops used to answer true, so an equip lost to death, a map load or an inventory reload counted as done.
+    // Both stop early when the player is not playing (the name version also when the item is gone, as before), but
+    // report only a real equip: those early stops used to answer true, so an equip lost to death, a map load or an
+    // inventory reload counted as done.
     public bool ForItemEquip(int id, int timeout = 10)
     {
         bool equipped = false;

@@ -28,6 +28,7 @@ public partial class ScriptInventory
 {
     private const string ClassSlot = "ar";
     private const int MaxEquipTrace = 60;
+    private const int MaxUnknownUidClasses = 200;
     private static readonly TimeSpan DivergenceGrace = TimeSpan.FromSeconds(2);
 
     // A statement from the server of which class a player has on.
@@ -107,8 +108,14 @@ public partial class ScriptInventory
                     bool own = me == 0 || uid == me;
                     lock (_classLock)
                     {
-                        if (cmd == "equipItem" && slot == ClassSlot && uid > 0 && itemId > 0)
+                        // Every player on the map sends these. Once this player's uid is known only its own is kept; before
+                        // that the others are kept so this player's is not missed, within a bound.
+                        if (cmd == "equipItem" && slot == ClassSlot && uid > 0 && itemId > 0 && (me == 0 || uid == me))
+                        {
+                            if (me == 0 && _equipPackets.Count >= MaxUnknownUidClasses && !_equipPackets.ContainsKey(uid))
+                                _equipPackets.Clear();
                             _equipPackets[uid] = new ServerClass(itemId, DateTime.UtcNow, "equipItem");
+                        }
                         if (own && uid == me && slot is not null)
                         {
                             if (cmd == "equipItem")
@@ -187,6 +194,13 @@ public partial class ScriptInventory
         lock (_classLock)
         {
             packet = uid > 0 && _equipPackets.TryGetValue(uid, out ServerClass? p) ? p : null;
+            // The uid is known now: the other players' statements are no longer needed.
+            if (uid > 0 && _equipPackets.Count > (packet is null ? 0 : 1))
+            {
+                _equipPackets.Clear();
+                if (packet is not null)
+                    _equipPackets[uid] = packet;
+            }
             load = _inventoryLoadClass;
             update = _updateClass;
         }
@@ -236,7 +250,8 @@ public partial class ScriptInventory
 
     private bool IsEquippedIn(List<InventoryItem>? items, Predicate<InventoryItem> match)
     {
-        InventoryItem? item = items?.Find(match);
+        // A class that shares its name with another item is the one meant: it is checked against the server.
+        InventoryItem? item = items?.Find(i => i.Category == ItemCategory.Class && match(i)) ?? items?.Find(match);
         if (item is null)
             return false;
         if (item.Category != ItemCategory.Class)
@@ -444,10 +459,14 @@ public partial class ScriptInventory
         string[] lines;
         lock (_classLock)
             lines = _equipTrace.Lines();
-        Logger.ScriptLog($"[Equip] {headline}. Recent equip events:");
+        Logger.ScriptLog($"[Equip] {AsText(headline)}. Recent equip events:");
         foreach (string line in lines)
-            Logger.ScriptLog($"[Equip]   {line}");
+            Logger.ScriptLog($"[Equip]   {AsText(line)}");
     }
+
+    // The trace quotes what the server sent (warnings, item names). Script logs are also shown on the remote dashboard,
+    // so angle brackets are swapped for look-alikes: server text can never become markup there.
+    private static string AsText(string text) => text.Replace('<', '\u2039').Replace('>', '\u203A');
 
     private static int ToInt(JToken? token)
     {
