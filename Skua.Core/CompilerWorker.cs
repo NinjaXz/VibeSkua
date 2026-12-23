@@ -112,6 +112,24 @@ public static class CompilerWorker
         Task.WaitAll([.. running]);
     }
 
+    /// <summary>How the helper is started. It is one large compile, not a client: the clients' memory-saving garbage
+    /// collector settings that this process may have inherited are not passed on (a value the user set is kept).</summary>
+    public static ProcessStartInfo CreateHelperStart(string executable)
+    {
+        ProcessStartInfo start = new(executable, Argument)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            WorkingDirectory = AppContext.BaseDirectory
+        };
+        ClientLauncher.RemoveClientSettings(start);
+        return start;
+    }
+
     private sealed class Session
     {
         private readonly Process _process;
@@ -124,17 +142,7 @@ public static class CompilerWorker
 
         public Session(string executable)
         {
-            ProcessStartInfo start = new(executable, Argument)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                StandardInputEncoding = new UTF8Encoding(false),
-                StandardOutputEncoding = new UTF8Encoding(false),
-                WorkingDirectory = AppContext.BaseDirectory
-            };
-            _process = Process.Start(start) ?? throw new InvalidOperationException("The compiler helper did not start.");
+            _process = Process.Start(CreateHelperStart(executable)) ?? throw new InvalidOperationException("The compiler helper did not start.");
             _idleTimer = new Timer(_ => CloseIfIdle(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             new Thread(ReadResults) { IsBackground = true, Name = "Compiler helper results" }.Start();
         }
