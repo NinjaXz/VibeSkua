@@ -120,11 +120,10 @@ public partial class MainWindow : Window
     private DispatcherTimer? _tabTitleSyncTimer;
     private bool _isFlashLoaded;
     private bool _isTitleBarPermanentlyHidden = false;
-    private const int LimitedFps = 2;
     private bool _isHiddenTab;
-    // What the game was set to before it was limited (hidden tab or headless mode); null when it wasn't changed.
-    private int? _ownFps;
-    private string? _ownQuality;
+    // Frame rate, quality and sound limits of a hidden tab or headless mode, and giving the account's own back.
+    private readonly Skua.Core.Utils.ClientLimits _limits;
+    private Skua.Core.Utils.StatusFileWriter? _locationWriter;
 
     private bool IsGraphicsLimited => _isHiddenTab || _options.HeadlessMode;
 
@@ -140,63 +139,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Applies or lifts the graphics limit after the tab was hidden or shown, or headless mode was switched. Both
-    /// share one limit, so the account's own frame rate and quality are saved once and given back when neither applies.
+    /// Applies or lifts the limits after the tab was hidden or shown, or headless mode was switched; also runs every
+    /// second, which keeps the limit and tries again to give back a setting that did not take.
     /// </summary>
-    private void UpdateGraphicsLimit()
-    {
-        if (IsGraphicsLimited)
-        {
-            LimitGraphics();
-            return;
-        }
-
-        // Each saved setting is forgotten only once it was given back; the once-a-second tick calls this again, so a
-        // restore that failed (no Flash bridge or stage yet) is tried again.
-        try
-        {
-            if (_ownFps is { } fps)
-            {
-                _flash.SetGameObject("stage.frameRate", fps);
-                _ownFps = null;
-            }
-            if (_ownQuality is { } quality)
-            {
-                _flash.SetGameObject("stage.quality", quality);
-                _ownQuality = null;
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>
-    /// Limits how much a client behind another tab, or in headless mode, draws. A client the user can see always keeps
-    /// the account's own graphics settings. Also runs every second: the game goes back to its own frame rate and
-    /// quality on a login and when its settings change, and that newer setting is the one given back later.
-    /// </summary>
-    private void LimitGraphics()
-    {
-        if (!IsGraphicsLimited)
-            return;
-
-        try
-        {
-            int fps = _flash.GetGameObject<int>("stage.frameRate");
-            if (fps > LimitedFps)
-            {
-                _ownFps = fps;
-                _flash.SetGameObject("stage.frameRate", LimitedFps);
-            }
-
-            if (_flash.GetGameObject<string>("stage.quality") is { Length: > 0 } quality
-                && !quality.Equals("LOW", StringComparison.OrdinalIgnoreCase))
-            {
-                _ownQuality = quality;
-                _flash.SetGameObject("stage.quality", "LOW");
-            }
-        }
-        catch { }
-    }
+    private void UpdateGraphicsLimit() => _limits.Update(IsGraphicsLimited, _options.HeadlessMode);
 
     public void HideTitleBar()
     {
@@ -220,6 +166,7 @@ public partial class MainWindow : Window
         _mainViewModel = Ioc.Default.GetRequiredService<MainViewModel>();
         _mainMenuVm = Ioc.Default.GetRequiredService<MainMenuViewModel>();
         _flash = Ioc.Default.GetRequiredService<IFlashUtil>();
+        _limits = new(_flash);
         _options = Ioc.Default.GetRequiredService<IScriptOption>();
         _startup = Ioc.Default.GetRequiredService<SkuaStartupHandler>();
         _options.PropertyChanged += (s, e) =>
@@ -470,7 +417,7 @@ public partial class MainWindow : Window
                 string pad = Status<string>(game, 4) is { } gamePad && !string.IsNullOrWhiteSpace(gamePad) ? gamePad : "Spawn";
 
                 // Like the player's own properties: the live value, or the character's when there is none.
-                int Live(int index) => Status<int>(game, index) is > 0 and int live ? live : Math.Max(0, Status<int>(game, index + 1));
+                int Live(int index) => Skua.Core.Utils.PlayerValues.LiveOrCharacter(Status<int>(game, index), Status<int>(game, index + 1));
                 int hp = Live(5);
                 int maxHp = Live(7);
                 int mp = Live(9);
@@ -505,8 +452,7 @@ public partial class MainWindow : Window
                 bool isScriptRunning = scriptManager?.ScriptRunning ?? false;
                 string scriptName = System.IO.Path.GetFileName(scriptManager?.LoadedScript ?? string.Empty);
 
-                string locationFile = System.IO.Path.Combine(dir, $"{Environment.ProcessId}.location.json");
-                string temporaryFile = locationFile + ".tmp";
+                _locationWriter ??= new(System.IO.Path.Combine(dir, $"{Environment.ProcessId}.location.json"));
                 string locationJson = JsonSerializer.Serialize(new
                 {
                     Map = mapName,
@@ -536,31 +482,14 @@ public partial class MainWindow : Window
                     ScriptName = scriptName,
                     UpdatedUtc = DateTime.UtcNow
                 });
-                // Not on this thread: a slow disk or a virus scan would freeze the game. A write still going skips this one.
-                if (_locationWrite is null or { IsCompleted: true })
-                {
-                    _locationWrite = Task.Run(() =>
-                    {
-                        try
-                        {
-                            System.IO.File.WriteAllText(temporaryFile, locationJson);
-                            // A window that is closing deletes this file: moving it in afterwards would bring it back.
-                            if (System.Threading.Volatile.Read(ref _windowClosed))
-                                System.IO.File.Delete(temporaryFile);
-                            else
-                                System.IO.File.Move(temporaryFile, locationFile, true);
-                        }
-                        catch { }
-                    });
-                }
+                // Off this thread (a slow disk would freeze the game); a write still going skips this one.
+                _locationWriter.Write(locationJson);
             }
             catch { }
         };
         _tabTitleSyncTimer.Start();
     }
 
-    private Task? _locationWrite;
-    private bool _windowClosed;
 
     // What the once-a-second status file needs. The pairs are the live value and the character's own one.
     private static readonly string[] StatusPaths =
@@ -588,8 +517,7 @@ public partial class MainWindow : Window
     {
         App.DisposeTrayIcon();
         _tabTitleSyncTimer?.Stop();
-        System.Threading.Volatile.Write(ref _windowClosed, true);
-        _locationWrite?.Wait(2000); // a write still going skips its move once _windowClosed is set
+        _locationWriter?.Close(TimeSpan.FromSeconds(2)); // no write still going can bring the file back after this
         try
         {
             string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VibeSkuaTabs");

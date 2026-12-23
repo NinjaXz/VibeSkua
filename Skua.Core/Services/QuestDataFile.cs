@@ -1,18 +1,23 @@
 using Newtonsoft.Json;
+using Skua.Core.Models.Items;
 using Skua.Core.Models.Quests;
 
 namespace Skua.Core.Services;
 
 /// <summary>
-/// Reads quest data files. The file is around 20 MB, so every reader in the client shares one copy of its quests
-/// until the file changes.
+/// Reads quest data files. The file is around 20 MB, so it is parsed once and kept until it changes.
 /// </summary>
+/// <remarks>
+/// Ownership: every load returns its own quests (and their requirement and reward lists and items), so a reader may
+/// change what it got without changing what other readers, or the next load, see. Only the strings are shared: they
+/// are most of the memory and cannot be changed.
+/// </remarks>
 internal static class QuestDataFile
 {
     private static readonly object _lock = new();
     private static (string Path, DateTime Modified, long Length, List<QuestData> Quests)? _last;
 
-    /// <returns>A new list of the shared quests, empty when the file holds none.</returns>
+    /// <returns>The caller's own copy of the quests, empty when the file holds none.</returns>
     public static List<QuestData> Load(string path)
     {
         lock (_lock)
@@ -27,9 +32,26 @@ internal static class QuestDataFile
                 _last = last;
             }
 
-            return [.. last.Quests];
+            return last.Quests.ConvertAll(Copy);
         }
     }
+
+    private static readonly Func<object, object> _memberwiseClone = typeof(object)
+        .GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .CreateDelegate<Func<object, object>>();
+
+    // Quests and items hold only numbers and strings besides these lists, so a field-by-field copy of each is enough.
+    private static QuestData Copy(QuestData quest)
+    {
+        QuestData copy = (QuestData)_memberwiseClone(quest);
+        copy.AcceptRequirements = quest.AcceptRequirements?.ConvertAll(CopyItem)!;
+        copy.Requirements = quest.Requirements?.ConvertAll(CopyItem)!;
+        copy.Rewards = quest.Rewards?.ConvertAll(CopyItem)!;
+        copy.SimpleRewards = quest.SimpleRewards?.ConvertAll(r => (SimpleReward)_memberwiseClone(r))!;
+        return copy;
+    }
+
+    private static ItemBase CopyItem(ItemBase item) => (ItemBase)_memberwiseClone(item);
 
     /// <summary>Makes the next load read the file again.</summary>
     public static void Forget()
