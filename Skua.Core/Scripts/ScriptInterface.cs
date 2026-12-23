@@ -317,11 +317,11 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                 _limit.LimitedRun("gameState", _gameStateDelay, () =>
                 {
-                    // An avatar that is alive is in a loaded world, so while playing this is one Flash call, not four.
-                    // The rest and options checks below use this same read instead of reading the state again.
+                    // Same rules as before (in game: world loaded and logged in; playing: in game and alive), read every
+                    // 250 ms instead of every pass. The rest and options checks below use this same state read.
                     currentState = Player.State;
-                    currentPlaying = currentState > 0;
-                    currentInGame = currentPlaying || (Flash.IsWorldLoaded && Player.LoggedIn);
+                    currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
+                    currentPlaying = currentInGame && currentState > 0;
                 });
 
                 // Track connected gameplay regardless of whether a script is running.

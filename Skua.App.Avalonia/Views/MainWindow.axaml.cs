@@ -151,16 +151,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Each saved setting is forgotten only once it was given back; the once-a-second tick calls this again, so a
+        // restore that failed (no Flash bridge or stage yet) is tried again.
         try
         {
             if (_ownFps is { } fps)
+            {
                 _flash.SetGameObject("stage.frameRate", fps);
+                _ownFps = null;
+            }
             if (_ownQuality is { } quality)
+            {
                 _flash.SetGameObject("stage.quality", quality);
+                _ownQuality = null;
+            }
         }
         catch { }
-        _ownFps = null;
-        _ownQuality = null;
     }
 
     /// <summary>
@@ -433,7 +439,7 @@ public partial class MainWindow : Window
         DateTime shownClassRead = DateTime.MinValue;
         _tabTitleSyncTimer.Tick += (s, ev) =>
         {
-            LimitGraphics();
+            UpdateGraphicsLimit(); // keeps the limit, or retries giving back the account's settings
             try
             {
                 var bot = Ioc.Default.GetRequiredService<IScriptInterface>();
@@ -538,7 +544,11 @@ public partial class MainWindow : Window
                         try
                         {
                             System.IO.File.WriteAllText(temporaryFile, locationJson);
-                            System.IO.File.Move(temporaryFile, locationFile, true);
+                            // A window that is closing deletes this file: moving it in afterwards would bring it back.
+                            if (System.Threading.Volatile.Read(ref _windowClosed))
+                                System.IO.File.Delete(temporaryFile);
+                            else
+                                System.IO.File.Move(temporaryFile, locationFile, true);
                         }
                         catch { }
                     });
@@ -550,6 +560,7 @@ public partial class MainWindow : Window
     }
 
     private Task? _locationWrite;
+    private bool _windowClosed;
 
     // What the once-a-second status file needs. The pairs are the live value and the character's own one.
     private static readonly string[] StatusPaths =
@@ -577,7 +588,8 @@ public partial class MainWindow : Window
     {
         App.DisposeTrayIcon();
         _tabTitleSyncTimer?.Stop();
-        _locationWrite?.Wait(500); // or it could bring the file deleted below back
+        System.Threading.Volatile.Write(ref _windowClosed, true);
+        _locationWrite?.Wait(2000); // a write still going skips its move once _windowClosed is set
         try
         {
             string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VibeSkuaTabs");
