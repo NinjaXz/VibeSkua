@@ -9,6 +9,7 @@ using Skua.Core.Models.Items;
 using Skua.Core.Threading;
 using Skua.Core.Utils;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Skua.Core.Scripts;
 
@@ -19,6 +20,12 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     private GameStateChannel? _stateChannel;
     private GameApiThreadSafeWrapper? _apiWrapper;
     private const int _timerDelay = 20;
+    // The connection state costs several Flash calls, which all wait for the game's own thread.
+    private const int _stateDelay = 100;
+    // Each check is a Flash call that waits for the game's own thread. Disconnects and loading screens take seconds,
+    // so these do not need to run every 100 ms (they were ~50 of a client's Flash calls per second).
+    private const int _gameStateDelay = 250;
+    private const int _connDetailDelay = 500;
     private readonly TimeLimiter _limit = new();
     private readonly ILogService _logger;
     private readonly IDialogService _dialogService;
@@ -294,6 +301,11 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
         int lastConnChange = 0;
         string lastConnDetail = "";
         bool wasPlaying = false;
+        bool currentInGame = false;
+        bool currentPlaying = false;
+        int currentState = 0;
+        string? statsClassName = null;
+        int statsClassId = 0;
 
         Stopwatch sw = new();
 
@@ -303,8 +315,14 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
             {
                 sw.Restart();
 
-                bool currentInGame = Flash.IsWorldLoaded && Player.LoggedIn;
-                bool currentPlaying = currentInGame && Player.Alive;
+                _limit.LimitedRun("gameState", _gameStateDelay, () =>
+                {
+                    // An avatar that is alive is in a loaded world, so while playing this is one Flash call, not four.
+                    // The rest and options checks below use this same read instead of reading the state again.
+                    currentState = Player.State;
+                    currentPlaying = currentState > 0;
+                    currentInGame = currentPlaying || (Flash.IsWorldLoaded && Player.LoggedIn);
+                });
 
                 // Track connected gameplay regardless of whether a script is running.
                 _limit.LimitedRun("gameplayStats", 1000, () =>
@@ -317,19 +335,27 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                         return;
                     }
 
-                    InventoryItem? equippedClass = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class });
+                    // Reading the whole inventory is the most expensive call here, so only do it when the class changes,
+                    // and now and then because the inventory can follow the class name a moment later.
+                    _limit.LimitedRun("statsClass", 10000, () => statsClassId = 0);
+                    string? className = Flash.GetGameObject<string>("world.myAvatar.objData.strClassName");
+                    if (statsClassId == 0 || string.IsNullOrEmpty(className) || className != statsClassName)
+                    {
+                        statsClassId = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class })?.ID ?? 0;
+                        statsClassName = className;
+                    }
                     // iCurCP is progress within the current class rank; iCPToRank is that rank's point requirement.
                     int currentClassPoints = Flash.GetGameObject<int>("world.myAvatar.objData.iCurCP", 0);
                     int classPointsToRank = Flash.GetGameObject<int>("world.myAvatar.objData.iCPToRank", 0);
                     Stats.UpdateGameplaySnapshot(Player.XP, Player.RequiredXP, Player.Level, Player.Gold,
-                        equippedClass?.ID ?? 0, currentClassPoints, classPointsToRank, Player.CurrentClassRank, true);
+                        statsClassId, currentClassPoints, classPointsToRank, Player.CurrentClassRank, true);
                 });
 
                 if (currentInGame)
                 {
                     _watchdogSessionEstablished = true;
                     wasPlaying = true;
-                    Servers.LastIP = Player.ServerIP ?? Servers.LastIP;
+                    _limit.LimitedRun("serverIP", 1000, () => Servers.LastIP = Player.ServerIP ?? Servers.LastIP);
                     if (Servers.IsIntentionalLogout && !Servers.IsLogoutInProgress)
                         Servers.IsIntentionalLogout = false;
 
@@ -341,7 +367,8 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                     if (currentPlaying)
                     {
-                        if (Options.RestPackets && !Player.InCombat)
+                        // State 2 is in combat (Player.InCombat), read at most 250 ms ago above.
+                        if (Options.RestPackets && currentState != 2)
                             _limit.LimitedRun("rest", 1200, () => Send.Packet("%xt%zm%restRequest%1%%"));
 
                         _limit.LimitedRun("opts", 250, CheckOptions);
@@ -377,7 +404,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                     }
                 });
 
-                _limit.LimitedRun("connDetail", 100, () => (lastConnChange, lastConnDetail) = CheckStuckonLoading(lastConnChange, lastConnDetail));
+                _limit.LimitedRun("connDetail", _connDetailDelay, () => (lastConnChange, lastConnDetail) = CheckStuckonLoading(lastConnChange, lastConnDetail));
 
                 if (Manager.ScriptRunning)
                     RunScriptHandlers();
@@ -396,16 +423,14 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     // default-value overload: it turns a saved false into the default. Unsaved, the model default is true.
     private bool WatchdogEnabled => _settingsService.Get<bool>("ReloginWatchdog");
 
+    // Called only while the player is alive in a loaded world (the timer's state read of this pass).
     private void CheckOptions()
     {
         if (Options.LagKiller)
             Flash.Call("killLag", true);
 
-        if (!Player.Playing)
-            return;
-
         if (Options.Magnetise)
-            Flash.Call("magnetise");
+            Flash.Call("magnetize");
         if (Options.InfiniteRange)
             Flash.Call("infiniteRange");
         if (Options.AggroMonsters)
@@ -480,19 +505,25 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     /// </summary>
     private void RunScriptHandlers()
     {
-        if (Handlers.CurrentHandlers.ToList().Count == 0)
+        // One copy per tick (it was copied twice), and the limiter key is built once per handler, not every 20 ms.
+        List<IHandler> handlers = [.. Handlers.CurrentHandlers];
+        if (handlers.Count == 0)
             return;
-        List<IHandler> rem = [];
-        foreach (IHandler handler in Handlers.CurrentHandlers.ToList())
+        List<IHandler>? rem = null;
+        foreach (IHandler handler in handlers)
         {
-            _limit.LimitedRun("handler_" + handler.Name, handler.Ticks * _timerDelay, () =>
+            string key = _handlerKeys.GetValue(handler, h => new StrongBox<string>("handler_" + h.Name)).Value!;
+            _limit.LimitedRun(key, handler.Ticks * _timerDelay, () =>
             {
                 if (!handler.Function(this))
-                    rem.Add(handler);
+                    (rem ??= []).Add(handler);
             });
         }
-        Handlers.Remove(rem);
+        if (rem is not null)
+            Handlers.Remove(rem);
     }
+
+    private readonly ConditionalWeakTable<IHandler, StrongBox<string>> _handlerKeys = new();
 
     private void HandleFlashCall(string name, object[]? args)
     {

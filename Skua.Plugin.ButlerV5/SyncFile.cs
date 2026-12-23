@@ -255,7 +255,24 @@ public static class SyncFile
     public static bool IsOnline(SyncData data) =>
         data.LoggedIn && data.Pid > 0 && IsProcessAlive(data.Pid, data.LastModified > DateTime.MinValue ? data.LastModified : null);
 
+    // A PID found dead stays dead for the same sync file: asking again threw an ArgumentException every time
+    // (~10/s per client with stale files left by earlier runs). Alive answers are reused for 2 s.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Pid, DateTime Written), (bool Alive, long At)> _aliveCache = new();
+
     public static bool IsProcessAlive(int pid, DateTime? fileWriteTimeUtc = null)
+    {
+        var key = (pid, fileWriteTimeUtc ?? DateTime.MinValue);
+        long now = Environment.TickCount64;
+        if (_aliveCache.TryGetValue(key, out var cached) && (!cached.Alive || now - cached.At < 2000))
+            return cached.Alive;
+        if (_aliveCache.Count > 512)
+            _aliveCache.Clear();
+        bool alive = CheckProcessAlive(pid, fileWriteTimeUtc);
+        _aliveCache[key] = (alive, now);
+        return alive;
+    }
+
+    private static bool CheckProcessAlive(int pid, DateTime? fileWriteTimeUtc)
     {
         try
         {

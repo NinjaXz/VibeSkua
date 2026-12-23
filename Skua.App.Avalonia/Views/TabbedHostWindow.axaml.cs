@@ -248,7 +248,7 @@ public partial class TabbedHostWindow : Window
         public string? Username { get; set; }
         public Action<bool>? LaunchCompletion { get; set; }
         public FileStream? AccountReservation { get; set; }
-        public bool IsThrottled { get; set; } = false;
+        public bool IsThrottled { get; set; }
         public bool IsCustomNamed { get; set; } = false;
     }
 
@@ -594,6 +594,7 @@ public partial class TabbedHostWindow : Window
 
                     foreach (var (pid, location) in locations)
                         RecordClientLocation(pid, location);
+                    ThrottleBackgroundTabs(locations.Select(entry => entry.Pid).ToHashSet());
 
                     foreach (var (tab, username) in updates)
                     {
@@ -3531,6 +3532,41 @@ public partial class TabbedHostWindow : Window
         }, DispatcherPriority.Render);
     }
 
+    private static void SetThrottled(TabInfo info, bool throttled)
+    {
+        if (info.IsThrottled == throttled)
+            return;
+
+        info.IsThrottled = throttled;
+        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(throttled ? 1 : 0), IntPtr.Zero);
+    }
+
+    private static void HideTab(TabInfo info)
+    {
+        SetThrottled(info, true);
+
+        // Keep inactive tabs hidden instead of moving them off-screen with an async
+        // SWP_SHOWWINDOW request that could race with tray hide/show.
+        ShowWindow(info.ChildHwnd, SW_HIDE);
+    }
+
+    /// <summary>
+    /// Throttles the playing tabs behind the selected one. Selecting a tab throttles the others, but a tab opened in
+    /// the background may never see that happen: it kept drawing off-screen at full speed. It waits for the account to
+    /// be in a map so the login and loading screens run as before.
+    /// </summary>
+    private void ThrottleBackgroundTabs(HashSet<int> playingPids)
+    {
+        if (_isGridViewEnabled || WindowState == WindowState.Minimized || !IsVisible || InstancesTabControl.SelectedItem is not TabItem selected)
+            return;
+
+        foreach ((TabItem tab, TabInfo info) in _tabs)
+        {
+            if (tab != selected && !info.IsThrottled && info.ChildHwnd != IntPtr.Zero && info.Process is { } process && playingPids.Contains(process.Id))
+                HideTab(info);
+        }
+    }
+
     private void DoReposition()
     {
         if (!IsLoaded || _isClosing || _isDraggingWindow) return;
@@ -3642,11 +3678,7 @@ public partial class TabbedHostWindow : Window
                     });
                     SetWindowPos(activeWindows[i].ChildHwnd, IntPtr.Zero, x + c * cellW, y + r * cellH, cellW, cellH, baseFlags);
                     ShowWindow(activeWindows[i].ChildHwnd, SW_SHOW);
-                    if (activeWindows[i].IsThrottled)
-                    {
-                        activeWindows[i].IsThrottled = false;
-                        PostMessage(activeWindows[i].ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    SetThrottled(activeWindows[i], false);
                 }
                 _lastGridViewState = true;
                 _lastActiveHwnd = IntPtr.Zero;
@@ -3686,11 +3718,8 @@ public partial class TabbedHostWindow : Window
                 {
                     SetWindowPos(activeChildHwnd, IntPtr.Zero, x, y, w, h, baseFlags);
                     ShowWindow(activeChildHwnd, SW_SHOW);
-                    if (activeInfo != null && activeInfo.IsThrottled)
-                    {
-                        activeInfo.IsThrottled = false;
-                        PostMessage(activeChildHwnd, WM_SKUA_THROTTLE, new IntPtr(0), IntPtr.Zero);
-                    }
+                    if (activeInfo != null)
+                        SetThrottled(activeInfo, false);
                 }
 
                 foreach (var kvp in _tabs)
@@ -3700,15 +3729,7 @@ public partial class TabbedHostWindow : Window
                     TabInfo info = kvp.Value;
                     if (info.ChildHwnd == IntPtr.Zero) continue;
 
-                    if (!info.IsThrottled)
-                    {
-                        info.IsThrottled = true;
-                        PostMessage(info.ChildHwnd, WM_SKUA_THROTTLE, new IntPtr(1), IntPtr.Zero);
-                    }
-
-                    // Keep inactive tabs hidden instead of moving them off-screen with an async
-                    // SWP_SHOWWINDOW request that could race with tray hide/show.
-                    ShowWindow(info.ChildHwnd, SW_HIDE);
+                    HideTab(info);
                 }
             }
         }
