@@ -44,6 +44,17 @@ internal sealed class FlashListReader
         Interlocked.CompareExchange(ref _copy, new Copy(result[..split], json), copy);
         return json;
     }
+
+    /// <summary>
+    /// Drops the kept copy when it holds <paramref name="json"/>, which the caller could not parse (a cut answer, say):
+    /// otherwise every later read would get "=" and the same broken list. The next read then gets the full list again.
+    /// </summary>
+    public void Forget(string json)
+    {
+        Copy? copy = Volatile.Read(ref _copy);
+        if (copy is not null && ReferenceEquals(copy.Json, json))
+            Interlocked.CompareExchange(ref _copy, null, copy);
+    }
 }
 
 /// <summary>
@@ -73,7 +84,19 @@ internal sealed class FlashItemsReader<T> where T : class
 
         Parsed? parsed = _parsed;
         if (parsed is null || !ReferenceEquals(parsed.Json, json))
-            _parsed = parsed = new(json, JsonConvert.DeserializeObject<List<T>>(json) ?? new());
+        {
+            List<T> parsedItems;
+            try
+            {
+                parsedItems = JsonConvert.DeserializeObject<List<T>>(json) ?? new();
+            }
+            catch
+            {
+                _reader.Forget(json);
+                throw;
+            }
+            _parsed = parsed = new(json, parsedItems);
+        }
 
         List<T> items = new(parsed.Items.Count);
         foreach (T item in parsed.Items)
