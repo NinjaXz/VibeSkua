@@ -17,6 +17,7 @@ public partial class ScriptInventory : IScriptInventory
     private readonly Lazy<IScriptMap> _lazyMap;
     private readonly Lazy<IScriptManager> _lazyManager;
     private readonly Lazy<IScriptPlayer> _lazyPlayer;
+    private readonly ILogService _logger;
     private IFlashUtil Flash => _lazyFlash.Value;
     private IScriptOption Options => _lazyOptions.Value;
     private IScriptWait Wait => _lazyWait.Value;
@@ -24,6 +25,7 @@ public partial class ScriptInventory : IScriptInventory
     private IScriptManager Manager => _lazyManager.Value;
     private IScriptPlayer Player => _lazyPlayer.Value;
     private IScriptSend Send => _lazySend.Value;
+    private ILogService Logger => _logger;
 
     public ScriptInventory(
         Lazy<IFlashUtil> flash,
@@ -32,7 +34,8 @@ public partial class ScriptInventory : IScriptInventory
         Lazy<IScriptWait> wait,
         Lazy<IScriptMap> map,
         Lazy<IScriptManager> manager,
-        Lazy<IScriptPlayer> player)
+        Lazy<IScriptPlayer> player,
+        ILogService logger)
     {
         _lazyFlash = flash;
         _lazySend = send;
@@ -41,29 +44,84 @@ public partial class ScriptInventory : IScriptInventory
         _lazyMap = map;
         _lazyManager = manager;
         _lazyPlayer = player;
+        _logger = logger;
     }
 
-    // Read through FlashListReader: the game sends the list only when it changed since the last read. As before (the
-    // binding's default), a read that fails gives an empty list; cancellation is not swallowed.
-    private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.myAvatar.items", i => i.Clone());
+    // A failed read of the items gave an empty list, the same as having no items. Scripts then saw the equipped class as
+    // "not equipped and not in the inventory" and stopped, while the game showed it equipped. So a read that failed
+    // while the game holds items is tried again, and the failure goes to the debug log.
+    private const int ItemsReadRetries = 3;
+    private const int ItemsReadRetryDelayMs = 150;
 
     public List<InventoryItem> Items
     {
         get
         {
-            try
+            List<InventoryItem>? items = ReadItems(out string? failure);
+            for (int retry = 1; items is null && retry <= ItemsReadRetries; retry++)
             {
-                return _itemsReader.Read(Flash) ?? new();
+                LogItemsReadFailure($"Inventory read failed ({failure}); reading again ({retry}/{ItemsReadRetries}).");
+                Thread.Sleep(ItemsReadRetryDelayMs);
+                items = ReadItems(out failure);
             }
-            catch (OperationCanceledException)
+            if (items is null)
+                LogItemsReadFailure($"Inventory read failed ({failure}) after {ItemsReadRetries} retries; treating it as empty.");
+            return items ?? new();
+        }
+    }
+
+    // At most one line every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    private long _lastItemsFailureLog;
+
+    private void LogItemsReadFailure(string message)
+    {
+        long now = Environment.TickCount64;
+        long last = Interlocked.Read(ref _lastItemsFailureLog);
+        if (now - last < 5000 || Interlocked.CompareExchange(ref _lastItemsFailureLog, now, last) != last)
+            return;
+        Logger.DebugLog(message);
+    }
+
+    private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.myAvatar.items", i => i.Clone());
+
+    // The items, or null when the read failed while the game holds items. A game with no items yet (logging in) gives
+    // an empty list, not a failure.
+    private List<InventoryItem>? ReadItems(out string? failure)
+    {
+        failure = null;
+        try
+        {
+            if (_itemsReader.Read(Flash) is { } items)
+                return items;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            failure = $"{e.GetType().Name}: {e.Message}";
+            return null;
+        }
+
+        // Nothing came back: either the game has no items yet, or the call itself failed.
+        try
+        {
+            if (Player.LoggedIn && Flash.GetGameObject<int>("world.myAvatar.items.length") > 0)
             {
-                throw;
-            }
-            catch
-            {
-                return new();
+                failure = "the game holds items but the read returned none";
+                return null;
             }
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Can't tell: keep the empty list, as before.
+        }
+        return new();
     }
 
     [ObjectBinding("world.myAvatar.objData.iBagSlots")]

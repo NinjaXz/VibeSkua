@@ -89,7 +89,7 @@ public class FlashListReaderTests
     {
         ScriptBank bank = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptMap>()),
             new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptInventory>()), new(() => Stub.Of<IScriptOption>()),
-            new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>()));
+            new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>()), Stub.Of<ILogService>());
         try { test(bank); }
         finally { StrongReferenceMessenger.Default.UnregisterAll(bank); }
     }
