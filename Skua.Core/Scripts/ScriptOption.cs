@@ -199,31 +199,12 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     [ObservableProperty]
     private bool _watchdogDiscordAlerts = true;
 
-    private const string MixerVolumePath = "world.rootClass.mixer.soundTransform.volume";
-    // The game's volume before headless mode muted it; null when headless mode did not mute it.
-    private double? _volumeBeforeHeadless;
-
-    // Frame rate and quality are limited by the client window, which saves the account's own settings and gives them
-    // back when headless mode ends (it used to force 30 fps and HIGH quality here).
+    // Frame rate, quality and sound are limited by the client window (Skua.Core.Utils.ClientLimits), which saves the
+    // account's own settings and gives them back when headless mode ends.
     partial void OnHeadlessModeChanged(bool value)
     {
-        try
-        {
-            if (value)
-            {
-                // When the volume can't be read, full volume is given back, as before this change.
-                try { _volumeBeforeHeadless = _lazyFlash.Value.GetGameObject<double?>(MixerVolumePath) ?? 1; }
-                catch { _volumeBeforeHeadless = 1; }
-                _lazyFlash.Value.Call("setGameObject", MixerVolumePath, 0);
-                Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
-            }
-            else if (_volumeBeforeHeadless is { } volume)
-            {
-                _lazyFlash.Value.Call("setGameObject", MixerVolumePath, volume);
-                _volumeBeforeHeadless = null;
-            }
-        }
-        catch { }
+        if (value)
+            Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
     }
 
     private bool _streamerMode;

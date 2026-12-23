@@ -1,3 +1,4 @@
+using Skua.Core.Models.Items;
 using System.Text;
 using System.Xml.Linq;
 using Skua.Core.Interfaces;
@@ -74,7 +75,7 @@ public class PerformanceStabilityTests
     }
 
     [Fact]
-    public async Task Every_reader_shares_one_copy_of_the_quests_until_the_file_changes()
+    public async Task Every_reader_gets_its_own_quests_parsed_once_until_the_file_changes()
     {
         string file = ClientFileSources.SkuaQuestsFile;
         File.WriteAllText(file, """[{"ID":1,"Name":"First","Requirements":[{"ItemID":5,"sName":" Sword "}]},{"ID":2,"Name":"Second","Field":null}]""");
@@ -87,7 +88,21 @@ public class PerformanceStabilityTests
         Assert.Equal(["First", "Second"], loaded.Select(q => q.Name));
         Assert.Equal("Sword", loaded[0].Requirements.Single().Name);
         Assert.Null(loaded[1].Field);
-        Assert.Same(loaded[0], quests.CachedDictionary[1]);
+
+        // Re-review of #84: what one reader changes, no other reader (or the next load) sees.
+        Assert.NotSame(loaded[0], quests.CachedDictionary[1]);
+        Assert.Same(loaded[0].Requirements.Single().Name, quests.CachedDictionary[1].Requirements.Single().Name); // strings stay shared
+        loaded[0].Name = "Changed by the loader";
+        loaded[0].Requirements.Single().Name = "Changed item";
+        loaded[0].Rewards.Add(new ItemBase { ID = 9, Name = "Added" });
+        Assert.Equal("First", quests.CachedDictionary[1].Name);
+        Assert.Equal("Sword", quests.CachedDictionary[1].Requirements.Single().Name);
+        Assert.Empty(quests.CachedDictionary[1].Rewards);
+        loader.ClearCache();
+        QuestData reloaded = (await loader.GetFromFileAsync("QuestData.json"))[0];
+        Assert.Equal("First", reloaded.Name);
+        Assert.Equal("Sword", reloaded.Requirements.Single().Name);
+        Assert.Empty(reloaded.Rewards);
 
         File.WriteAllText(file, """[{"ID":1,"Name":"Changed quest"}]""", Encoding.UTF8);
         loader.ClearCache();
