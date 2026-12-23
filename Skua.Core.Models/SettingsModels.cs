@@ -159,6 +159,14 @@ public class SharedSettings
     [JsonPropertyName("DefaultThemes")]
     public StringCollection DefaultThemes { get; set; } = new();
 
+    /// <summary>Draw the app's windows with the graphics card (read at startup). Off: the processor draws them, ~85 MB less per client.</summary>
+    [JsonPropertyName("DrawWindowsWithGpu")]
+    public bool DrawWindowsWithGpu { get; set; } = false;
+
+    /// <summary>Launch clients as 64-bit even when the 32-bit .NET and Flash are installed.</summary>
+    [JsonPropertyName("ClientsAs64Bit")]
+    public bool ClientsAs64Bit { get; set; } = false;
+
     [JsonPropertyName("CurrentTheme")]
     public string CurrentTheme { get; set; } = "Skua,Dark,#FF607D8B,#FF607D8B,#FF000000,#FF000000,true,4.5,Medium,All";
 

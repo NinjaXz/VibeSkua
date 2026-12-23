@@ -184,6 +184,8 @@ internal class Options
                     return;
                 Ioc.Default.GetRequiredService<ISettingsService>().Set("ServerLatencyNearThresholdPercent", result);
             }), s.GetRequiredService<ISettingsService>().Get<int>("ServerLatencyNearThresholdPercent", 75)),
+            CreateSettingOptionItem<bool>("Draw Windows With Graphics Card", "Draw VibeSkua's own windows with the graphics card. Off (default) the processor draws them, which saves about 85 MB per client; turn on if the windows feel slow on a weak processor. The game itself is not affected. Applies the next time VibeSkua starts", "DrawWindowsWithGpu"),
+            CreateSettingOptionItem<bool>("Run Clients As 64-bit", "Start clients as 64-bit even when 32-bit .NET and Flash are installed. 32-bit (default) uses much less memory per client; turn on if 32-bit clients misbehave on your PC. Applies to clients started after the change", "ClientsAs64Bit"),
             CreateSettingOptionItem<bool>("Relogin Watchdog", "Watch for unexpected disconnections, even with no script running, and relog when Auto Relogin (Game Options) is on. Off leaves relogs to kicks and server logouts", "ReloginWatchdog"),
             new CommandOptionItemViewModel<IRelayCommand>("Clear Flash Cache", "ClearFlashCache", new RelayCommand(() =>
             {

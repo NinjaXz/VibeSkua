@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using Skua.Core.Models;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -101,6 +102,7 @@ public static class ClientLauncher
         return !_failed32Bit
             && OperatingSystem.IsWindows()
             && Environment.GetEnvironmentVariable(Force64BitVariable) != "1"
+            && !SettingsFileReader.ReadBool("shared", "ClientsAs64Bit")
             && File.Exists(Executable32)
             && _runtimeRoot32.Value is not null
             && IsFlash32Registered();
