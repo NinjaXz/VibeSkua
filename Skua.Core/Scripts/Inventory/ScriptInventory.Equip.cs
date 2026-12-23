@@ -40,6 +40,9 @@ public partial class ScriptInventory
     private ServerClass? _inventoryLoadClass;
     // This player's last updateClass, by name: resolved to an ItemID on the script thread, where the inventory can be read.
     private (string Name, DateTime At)? _updateClass;
+    // The last updateClass that named exactly one class: a later one that names none, or several, does not replace it,
+    // as an ambiguous inventory load does not replace the last clear statement.
+    private ServerClass? _resolvedUpdateClass;
     private readonly EquipTrace _equipTrace = new(MaxEquipTrace);
     // UtcNow ticks of the last "too soon after combat" warning (written on the Flash callback thread).
     private long _combatRefusedAtTicks;
@@ -65,6 +68,7 @@ public partial class ScriptInventory
             _ownSlotPackets.Clear();
             _inventoryLoadClass = null;
             _updateClass = null;
+            _resolvedUpdateClass = null;
             _myUid = 0;
             _lastDivergence = null;
             TraceLocked($"reset {reason}");
@@ -112,8 +116,10 @@ public partial class ScriptInventory
                         // that the others are kept so this player's is not missed, within a bound.
                         if (cmd == "equipItem" && slot == ClassSlot && uid > 0 && itemId > 0 && (me == 0 || uid == me))
                         {
+                            // A crowd of other players makes room by dropping the oldest statement, never all of them:
+                            // this player's own, if recent, survives.
                             if (me == 0 && _equipPackets.Count >= MaxUnknownUidClasses && !_equipPackets.ContainsKey(uid))
-                                _equipPackets.Clear();
+                                _equipPackets.Remove(_equipPackets.MinBy(e => e.Value.At).Key);
                             _equipPackets[uid] = new ServerClass(itemId, DateTime.UtcNow, "equipItem");
                         }
                         if (own && uid == me && slot is not null)
@@ -123,8 +129,9 @@ public partial class ScriptInventory
                             else
                                 _ownSlotPackets.Remove(slot);
                         }
-                        // Other players' equips only fill the trace once this player's uid is known.
-                        if (own)
+                        // Before this player's uid is known only class-slot equips are traced (any of them may be this
+                        // player's); other players' gear changes would crowd the trace out.
+                        if (uid == me || (me == 0 && slot == ClassSlot))
                             TraceLocked($"pkt {cmd} uid={uid} ItemID={itemId} strES={slot} sType={(string?)data["sType"]}");
                     }
                     break;
@@ -206,12 +213,16 @@ public partial class ScriptInventory
         }
 
         // updateClass names the class: it counts only when exactly one class in the inventory has that name.
-        ServerClass? byName = null;
-        if (update is { } u && items is not null)
+        ServerClass? byName;
+        lock (_classLock)
         {
-            List<InventoryItem> named = items.FindAll(i => i.Category == ItemCategory.Class && i.Name == u.Name);
-            if (named.Count == 1)
-                byName = new ServerClass(named[0].ID, u.At, "updateClass");
+            if (update is { } u && items is not null && (_resolvedUpdateClass is null || u.At > _resolvedUpdateClass.At))
+            {
+                List<InventoryItem> named = items.FindAll(i => i.Category == ItemCategory.Class && i.Name == u.Name);
+                if (named.Count == 1)
+                    _resolvedUpdateClass = new ServerClass(named[0].ID, u.At, "updateClass");
+            }
+            byName = _resolvedUpdateClass;
         }
 
         ServerClass? latest = null;

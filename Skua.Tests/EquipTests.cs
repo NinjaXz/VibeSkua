@@ -207,6 +207,44 @@ public class EquipTests
         }
     }
 
+    // Re-review of #86: a combat warning has no request id, so only one that arrives after this equip was sent, while
+    // the equip has not landed, may cause the one resend.
+    [Fact]
+    public void A_combat_warning_from_before_the_equip_was_sent_does_not_resend_it()
+    {
+        GameFlash flash = new() { ApplyEquip = _ => false };
+        (ScriptInventory inventory, _) = Inventory(flash, () => false);
+        try
+        {
+            SendWarning("You cannot do that too soon after combat."); // left over from an earlier action
+            Thread.Sleep(20);
+            inventory.EquipItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void A_combat_warning_for_another_action_does_not_resend_an_equip_that_landed()
+    {
+        GameFlash flash = new();
+        flash.OnSend = _ => SendWarning("You cannot do that too soon after combat."); // meant for something else
+        (ScriptInventory inventory, _) = Inventory(flash, () => false);
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+            Assert.True(flash.Equipped);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
     [Theory]
     [InlineData("""["warning","-1","You cannot do that too soon after combat."]""", true)]
     [InlineData("""["warning","-1","Item already in your Bank."]""", false)]
