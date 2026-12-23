@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Skua.Core;
 using Skua.Core.Models;
 using Skua.Core.Services;
 using Skua.Shared.Avalonia.Services;
@@ -60,6 +61,11 @@ public static class Program
                 UnifiedSettingsService settings = new();
                 settings.Initialize(AppRole.Manager);
                 Console.Write(settings.Get<string>(args[1]));
+                return 0;
+            }
+            case CompilerWorker.Argument:
+            {
+                CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
                 return 0;
             }
             case "data-dir":
