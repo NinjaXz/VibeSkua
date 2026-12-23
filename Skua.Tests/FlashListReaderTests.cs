@@ -22,6 +22,7 @@ public class FlashListReaderTests
         public int DirectReads;
         public readonly List<string> Calls = new();
         public Dictionary<string, string?> Values = new();
+        public bool LoggedIn;
 
         public event FlashCallHandler? FlashCall { add { } remove { } }
         public void InitializeFlash() { }
@@ -74,6 +75,10 @@ public class FlashListReaderTests
                 }
                 return Values.GetValueOrDefault(path);
             }
+            if (function == "isLoggedIn")
+                return LoggedIn;
+            if (function == "isNull" && path == "world.myAvatar")
+                return !LoggedIn; // no avatar without a login
             return type == typeof(bool) ? false : null;
         }
 
@@ -228,18 +233,22 @@ public class FlashListReaderTests
         });
     }
 
+    // Playing keeps its contract (logged in and alive). Alive is read first, so a player who is not in the game costs one call.
+    // "Alive but not logged in" is left out here: LoggedIn still falls back to this process's tab files, which other
+    // tests running at the same time write. The login PR makes LoggedIn ask only the game and tests that case.
     [Theory]
-    [InlineData("1", true)]
-    [InlineData("2", true)]
-    [InlineData("0", false)]
-    [InlineData("null", false)]
-    [InlineData(null, false)]
-    public void Playing_takes_one_flash_call(string? state, bool playing)
+    [InlineData("1", true, true)]
+    [InlineData("2", true, true)]
+    [InlineData("0", true, false)]
+    [InlineData("null", true, false)]
+    [InlineData(null, true, false)]
+    public void Playing_needs_the_player_logged_in_and_alive(string? state, bool loggedIn, bool playing)
     {
-        GameFlash flash = new();
+        GameFlash flash = new() { LoggedIn = loggedIn };
         flash.Values["world.myAvatar.dataLeaf.intState"] = state;
         ScriptPlayer player = new(new(() => flash), new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptInventory>()));
         Assert.Equal(playing, player.Playing);
-        Assert.Single(flash.Calls);
+        if (state is not ("1" or "2"))
+            Assert.Single(flash.Calls);
     }
 }

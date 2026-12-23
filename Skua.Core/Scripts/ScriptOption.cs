@@ -200,7 +200,7 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     private bool _watchdogDiscordAlerts = true;
 
     private const string MixerVolumePath = "world.rootClass.mixer.soundTransform.volume";
-    // The game's volume before headless mode muted it; null when it could not be read.
+    // The game's volume before headless mode muted it; null when headless mode did not mute it.
     private double? _volumeBeforeHeadless;
 
     // Frame rate and quality are limited by the client window, which saves the account's own settings and gives them
@@ -211,8 +211,9 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
         {
             if (value)
             {
-                try { _volumeBeforeHeadless = _lazyFlash.Value.GetGameObject<double?>(MixerVolumePath); }
-                catch { _volumeBeforeHeadless = null; }
+                // When the volume can't be read, full volume is given back, as before this change.
+                try { _volumeBeforeHeadless = _lazyFlash.Value.GetGameObject<double?>(MixerVolumePath) ?? 1; }
+                catch { _volumeBeforeHeadless = 1; }
                 _lazyFlash.Value.Call("setGameObject", MixerVolumePath, 0);
                 Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
             }

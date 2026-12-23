@@ -50,9 +50,9 @@ public partial class ScriptPlayer : IScriptPlayer
     [ObjectBinding("serverIP", IsStatic = true, Default = "string.Empty")]
     private string _serverIP;
 
-    // A state above zero needs world.myAvatar, which is already enough for LoggedIn. So one Flash call answers what
-    // LoggedIn && Alive asked with three or four; every script loop polls this.
-    public bool Playing => Alive;
+    // Logged in and alive, as before. Alive is read first: it is one Flash call and false most of the time the player
+    // is not in the game, so LoggedIn is only asked when it matters.
+    public bool Playing => Alive && LoggedIn;
 
     public bool LoggedIn
     {
