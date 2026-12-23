@@ -182,11 +182,12 @@ public class FlashListReaderTests
         GameFlash flash = new() { Json = "[{\"ItemID\":" };
         WithBank(flash, bank =>
         {
-            Assert.Empty(bank.Items); // as before: a failed read reads as empty
+            Assert.Empty(bank.Items); // a failed read reads as empty (after any retries)
 
             flash.Json = Items((1, 5)); // same stamp: only the answer was broken
+            int fullReads = flash.FullReads;
             Assert.Equal(5, bank.Items.Single().Quantity);
-            Assert.Equal(2, flash.FullReads);
+            Assert.Equal(fullReads + 1, flash.FullReads); // sent again, not answered with "="
         });
     }
 
