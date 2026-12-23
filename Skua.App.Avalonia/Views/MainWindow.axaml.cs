@@ -683,10 +683,25 @@ public partial class MainWindow : Window
         }
         else if (uMsg == WM_SKUA_LOGIN)
         {
+            // wParam 1: log in again, also when already in the game
+            bool again = wParam.ToInt32() == 1;
             Task.Run(() => 
             {
                 var options = Ioc.Default.GetRequiredService<IScriptOption>();
                 var servers = Ioc.Default.GetRequiredService<IScriptServers>();
+                IScriptInterface bot = Ioc.Default.GetRequiredService<IScriptInterface>();
+                if (servers.IsReloginInProgress)
+                {
+                    bot.Log("Login All: already logging in.");
+                    return;
+                }
+                // Login All is for the accounts that are out: logging in again ends the session of one that plays, and
+                // the server may refuse it for a while after that.
+                if (!again && bot.Player.Playing)
+                {
+                    bot.Log("Login All: already in the game.");
+                    return;
+                }
                 string targetServer = string.IsNullOrWhiteSpace(options.ReloginServer) ? "Twilly" : options.ReloginServer;
                 servers.Relogin(targetServer);
             });
@@ -694,7 +709,17 @@ public partial class MainWindow : Window
         }
         else if (uMsg == 0x0400 + 448) // WM_SKUA_LOGOUT
         {
-            Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+            Task.Run(() =>
+            {
+                try
+                {
+                    Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"Army Control logout failed: {ex.GetType().Name}: {ex.Message}");
+                }
+            });
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_CHANGE_SERVER)

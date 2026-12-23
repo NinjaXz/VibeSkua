@@ -120,7 +120,9 @@ public partial class TabbedHostWindow : Window
     public static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1169,15 +1171,16 @@ public partial class TabbedHostWindow : Window
             {
                 if (info.ChildHwnd != IntPtr.Zero)
                 {
-                    IntPtr res = SendMessage(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero);
-                    if (res.ToInt32() == 0)
+                    // With a limit: one client that stopped answering must not freeze the whole window.
+                    IntPtr answered = SendMessageTimeout(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
+                    if (answered == IntPtr.Zero || loggedIn.ToInt32() == 0)
                         notLoggedInCount++;
                 }
             }
 
             if (notLoggedInCount > 0)
             {
-                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in. Please log them in first.", "Army Scheduler Error");
+                dialogService.ShowMessageBox($"Cannot start Army Scheduler! {notLoggedInCount} account(s) are not logged in or not responding. Please log them in first.", "Army Scheduler Error");
                 return;
             }
 
@@ -4706,7 +4709,7 @@ public partial class TabbedHostWindow : Window
             foreach (var info in _tabs.Values)
             {
                 if (info.ChildHwnd != IntPtr.Zero)
-                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(info.ChildHwnd, (uint)WM_SKUA_LOGIN, new IntPtr(1), IntPtr.Zero);
             }
         });
     }

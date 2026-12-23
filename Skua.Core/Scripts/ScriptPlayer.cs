@@ -97,27 +97,8 @@ public partial class ScriptPlayer : IScriptPlayer
             }
             catch { }
 
-            try
-            {
-                string dir = Path.Combine(Path.GetTempPath(), "VibeSkuaTabs");
-                string userFile = Path.Combine(dir, $"{Environment.ProcessId}.txt");
-                if (File.Exists(userFile))
-                {
-                    string u = File.ReadAllText(userFile).Trim();
-                    if (!string.IsNullOrWhiteSpace(u) && !u.StartsWith("User ") && !u.StartsWith("Skua "))
-                        return true;
-                }
-
-                string locFile = Path.Combine(dir, $"{Environment.ProcessId}.location.json");
-                if (File.Exists(locFile))
-                {
-                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(locFile));
-                    if (doc.RootElement.TryGetProperty("LoggedIn", out var li) && li.GetBoolean())
-                        return true;
-                }
-            }
-            catch { }
-
+            // Only the game can tell. The account files under VibeSkuaTabs stay behind when the connection drops, so
+            // going by them reported a disconnected player as logged in.
             return false;
         }
     }
