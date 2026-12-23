@@ -153,4 +153,24 @@ public class SessionTests
         Assert.Equal(1, (int)loops.GetValue(servers)!); // the running login keeps its claim
         Assert.Contains("[Relogin] Another login is already running; not starting a relogin.", log);
     }
+
+    // Read live after a logout: every game check was false except sfc.myUserName, which SmartFox keeps, so Login All
+    // took the logged-out account for one in the game and skipped it.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void After_a_logout_the_kept_smartfox_name_alone_does_not_count_as_logged_in(bool connected, bool loggedIn)
+    {
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("IsNull", _ => true)
+            .Set("GetGameObject", args => args![0] switch
+            {
+                "sfc.myUserName" => "account",
+                "sfc.isConnected" => connected,
+                _ => args.Length > 1 ? args[1] : null
+            }));
+        ScriptPlayer player = new(new(() => flash), new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptWait>()),
+            new(() => Stub.Of<IScriptInventory>()));
+        Assert.Equal(loggedIn, player.LoggedIn);
+    }
 }

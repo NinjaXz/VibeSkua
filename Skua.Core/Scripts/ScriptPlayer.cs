@@ -91,8 +91,9 @@ public partial class ScriptPlayer : IScriptPlayer
 
             try
             {
+                // SmartFox keeps the user name after a logout or a dropped connection: only a live connection counts.
                 string? sfcUser = Flash.GetGameObject<string>("sfc.myUserName");
-                if (!string.IsNullOrWhiteSpace(sfcUser) && sfcUser != "null")
+                if (!string.IsNullOrWhiteSpace(sfcUser) && sfcUser != "null" && Flash.GetGameObject<bool>("sfc.isConnected"))
                     return true;
             }
             catch { }
