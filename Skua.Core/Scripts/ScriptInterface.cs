@@ -24,6 +24,9 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
     private readonly IDialogService _dialogService;
     private readonly ISettingsService _settingsService;
     private bool _playerDead;
+    // The player's name for combat packets, lower case. "ct" arrives several times a second in a fight, and reading the
+    // name from Flash for each one is another call on the game's UI thread. Cleared on every character load.
+    private string? _combatUsername;
 
     // Only treat socket loss as an unexpected disconnect after authentication has succeeded.
     // This prevents the watchdog from taking over while a user is still logging in manually.
@@ -599,6 +602,10 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                                 Messenger.Send<RunToAreaMessage, int>(new(zone), (int)MessageChannels.GameEvents);
                             break;
 
+                        case "loadInventoryBig":
+                            _combatUsername = null;
+                            break;
+
                         case "moveToArea":
                             Stats.GetSpace();
                             Messenger.Send<MapChangedMessage, int>(new(Convert.ToString(data.strMapName)), (int)MessageChannels.GameEvents);
@@ -607,7 +614,9 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                             break;
 
                         case "ct":
-                            dynamic p = data.p?[Player.Username.ToLower()]!;
+                            if (_combatUsername is null && Player.Username is { Length: > 0 } me)
+                                _combatUsername = me.ToLower();
+                            dynamic p = data.p?[_combatUsername ?? string.Empty]!;
                             if (p is not null && p.intHP == 0)
                             {
                                 // Combat-state packets can repeat while the player remains dead.
