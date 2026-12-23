@@ -174,6 +174,22 @@ public class FlashListReaderTests
         });
     }
 
+    // Sourcery on #85: a full answer that can't be parsed (cut short, say) must not stay kept with its stamp, or every
+    // later read gets "=" and the same broken list.
+    [Fact]
+    public void A_list_that_could_not_be_parsed_is_sent_again_on_the_next_read()
+    {
+        GameFlash flash = new() { Json = "[{\"ItemID\":" };
+        WithBank(flash, bank =>
+        {
+            Assert.Empty(bank.Items); // as before: a failed read reads as empty
+
+            flash.Json = Items((1, 5)); // same stamp: only the answer was broken
+            Assert.Equal(5, bank.Items.Single().Quantity);
+            Assert.Equal(2, flash.FullReads);
+        });
+    }
+
     [Fact]
     public void An_unchanged_bank_is_sent_once_and_a_change_is_seen_on_the_next_read()
     {

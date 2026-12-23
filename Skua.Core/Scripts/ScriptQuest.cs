@@ -82,9 +82,17 @@ public partial class ScriptQuest : ObservableRecipient, IScriptQuest
             try
             {
                 string? json = _questsReader.ReadJson(Flash);
-                return string.IsNullOrWhiteSpace(json) || json is "null" or "undefined"
-                    ? new()
-                    : JsonConvert.DeserializeObject<Dictionary<int, Quest>>(json) ?? new();
+                if (string.IsNullOrWhiteSpace(json) || json is "null" or "undefined")
+                    return new();
+                try
+                {
+                    return JsonConvert.DeserializeObject<Dictionary<int, Quest>>(json) ?? new();
+                }
+                catch
+                {
+                    _questsReader.Forget(json); // so the next read gets the full tree again, not "=" and the same text
+                    throw;
+                }
             }
             catch (OperationCanceledException)
             {
