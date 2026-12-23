@@ -150,4 +150,35 @@ public class DropRefusalTests
         drop.Pickup(id);
         Assert.Equal(before + 1, game.Packets.Count);
     });
+
+    // An explicit pickup overlapping the loop's: the server accepts one request and refuses the other after it.
+    [Fact]
+    public void A_refusal_after_the_drop_was_taken_does_not_hold_back_the_next_one() => Run((drop, game) =>
+    {
+        const int id = 910005;
+        game.Bank.Add(new InventoryItem { ID = id, Name = "Banked", Quantity = 1 });
+        Drop(id);
+        StrongReferenceMessenger.Default.Send<DropPickupResultMessage, int>(new(id, true), (int)MessageChannels.GameEvents);
+        Refuse(id);
+
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
+
+    [Fact]
+    public void A_sold_item_makes_the_next_check_read_the_quantities_again() => Run((drop, game) =>
+    {
+        const int id = 910006;
+        InventoryItem stack = new() { ID = id, Name = "Stacked", Quantity = 300, MaxStack = 300 };
+        game.Inventory.Add(stack);
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        Assert.Equal(0, LoopPass(drop, game));
+
+        // No ExpireHeld: the sell message alone drops the snapshot
+        game.Inventory.Clear();
+        StrongReferenceMessenger.Default.Send<ItemSoldMessage, int>(new(id, 300, 0, 0, false), (int)MessageChannels.GameEvents);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
 }

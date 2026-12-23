@@ -37,6 +37,10 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         StrongReferenceMessenger.Default.Register<ScriptDrop, DropPickupResultMessage, int>(this, (int)MessageChannels.GameEvents, PickupResult);
         StrongReferenceMessenger.Default.Register<ScriptDrop, LogoutMessage, int>(this, (int)MessageChannels.GameEvents, ClearDrops);
         StrongReferenceMessenger.Default.Register<ScriptDrop, ScriptStoppedMessage, int>(this, (int)MessageChannels.ScriptStatus, ScriptStopped);
+        // Held quantities the game reports changing: the next check reads them again instead of using the snapshot.
+        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemSoldMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
+        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemBoughtMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
+        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemAddedToBankMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
         Messenger.Register<ScriptDrop, PropertyChangedMessage<bool>>(this, OptionsChanged);
 
         _timerDrops = new(TimeSpan.FromMilliseconds(1000));
@@ -147,12 +151,31 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     // Swapped whole, never locked: a refusal is recorded on the UI thread, and a lock held across a Flash read from
     // the drop loop would deadlock it.
     private volatile HeldSnapshot? _held;
+    // 1 while a caller reads a new snapshot: the drop loop and a pickup reply may both find it expired.
+    private int _heldRefreshing;
 
     private int Held(int id)
     {
         HeldSnapshot? snapshot = _held;
         if (snapshot is null || Stopwatch.GetElapsedTime(snapshot.Taken) > HeldSnapshotAge)
-            _held = snapshot = TakeHeldSnapshot();
+        {
+            // One caller reads; another one meanwhile uses the expired snapshot, and reads only if there is none yet.
+            if (Interlocked.CompareExchange(ref _heldRefreshing, 1, 0) == 0)
+            {
+                try
+                {
+                    _held = snapshot = TakeHeldSnapshot();
+                }
+                finally
+                {
+                    Volatile.Write(ref _heldRefreshing, 0);
+                }
+            }
+            else
+            {
+                snapshot ??= TakeHeldSnapshot();
+            }
+        }
         return snapshot.Quantities.GetValueOrDefault(id);
     }
 
@@ -172,11 +195,11 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
             }
         }
 
-        long taken = Stopwatch.GetTimestamp();
         Add(Inventory.Items);
         Add(Bank.Items);
         Add(TempInv.Items);
-        return new(held, taken);
+        // Stamped after the reads, which can take long with a big bank: the snapshot must not start out expired.
+        return new(held, Stopwatch.GetTimestamp());
     }
 
     private void PickupEach(IEnumerable<ItemBase> drops)
@@ -424,6 +447,10 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     {
         if (!message.Success)
         {
+            // A late refusal for a request that overlapped one the server accepted: the drop is already taken, and
+            // recording it would hold back the next drop of that item.
+            if (!recipient._currentDropInfos.Items.Any(d => d.ID == message.ItemID))
+                return;
             recipient._refusedIDs[message.ItemID] = recipient.NewRefusal(message.ItemID);
             return;
         }
