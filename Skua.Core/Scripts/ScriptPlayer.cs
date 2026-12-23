@@ -50,7 +50,9 @@ public partial class ScriptPlayer : IScriptPlayer
     [ObjectBinding("serverIP", IsStatic = true, Default = "string.Empty")]
     private string _serverIP;
 
-    public bool Playing => LoggedIn && Alive;
+    // Logged in and alive, as before. Alive is read first: it is one Flash call and false most of the time the player
+    // is not in the game, so LoggedIn is only asked when it matters.
+    public bool Playing => Alive && LoggedIn;
 
     public bool LoggedIn
     {
@@ -204,7 +206,8 @@ public partial class ScriptPlayer : IScriptPlayer
         }
     }
 
-    [ObjectBinding("world.myAvatar.dataLeaf.intState", RequireNotNull = "world.myAvatar")]
+    // No RequireNotNull: the path already gives 0 when there is no avatar.
+    [ObjectBinding("world.myAvatar.dataLeaf.intState")]
     private int _state;
 
     public bool InCombat => State == 2;

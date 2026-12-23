@@ -167,6 +167,7 @@ internal static class Program
             {
                 AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: false);
             }
+            Skua.Core.Utils.MemoryUtils.KeepReleasingUnusedPages();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
