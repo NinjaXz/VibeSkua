@@ -68,6 +68,8 @@ public static class Program
                 CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
                 return 0;
             }
+            case PluginHost.Argument:
+                return PluginHost.Run();
             case "data-dir":
             {
                 Console.Write(ClientFileSources.SkuaDIR);

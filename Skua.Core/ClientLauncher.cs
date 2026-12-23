@@ -120,14 +120,19 @@ public static class ClientLauncher
 
     private static bool CanRun32Bit()
     {
-        return !_failed32Bit
-            && OperatingSystem.IsWindows()
-            && Environment.GetEnvironmentVariable(Force64BitVariable) != "1"
-            && SettingsFileReader.ReadBool("shared", "ClientsAs32Bit")
-            && File.Exists(Executable32)
-            && _runtimeRoot32.Value is not null
-            && IsFlash32Registered();
+        return OperatingSystem.IsWindows()
+            && Choose32Bit(SettingsFileReader.ReadBool("shared", "ClientsAs32Bit"), Environment.GetEnvironmentVariable(Force64BitVariable) == "1",
+                _failed32Bit, () => File.Exists(Executable32), () => _runtimeRoot32.Value is not null, IsFlash32Registered);
     }
+
+    /// <summary>
+    /// Whether a client runs as 32-bit. Only when the option is on and nothing is missing: with no 32-bit program, no
+    /// 32-bit .NET desktop runtime or no 32-bit Flash player, or after a 32-bit client failed to start, the client
+    /// runs as the usual 64-bit process. The checks run in this order and stop at the first that fails.
+    /// </summary>
+    public static bool Choose32Bit(bool optionOn, bool force64Bit, bool failedBefore, Func<bool> program32Exists, Func<bool> runtime32Found,
+        Func<bool> flash32Registered)
+        => optionOn && !force64Bit && !failedBefore && program32Exists() && runtime32Found() && flash32Registered();
 
     private static string? FindRuntimeRoot32()
     {
@@ -187,7 +192,7 @@ public static class ClientLauncher
         {
             using RegistryKey classes = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, RegistryView.Registry32);
             using RegistryKey? server = classes.OpenSubKey(FlashClass);
-            return server?.GetValue(null) is string path && File.Exists(Environment.ExpandEnvironmentVariables(path.Trim('"')));
+            return IsFlashServerFile(server?.GetValue(null));
         }
         catch (Exception e)
         {
@@ -195,6 +200,10 @@ public static class ClientLauncher
             return false;
         }
     }
+
+    /// <summary>Whether the 32-bit Flash registration names a file that is there: a stale entry left by an uninstall is not.</summary>
+    public static bool IsFlashServerFile(object? registeredPath)
+        => registeredPath is string path && !string.IsNullOrWhiteSpace(path) && File.Exists(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"')));
 
     private static ProcessStartInfo CreateStart(string executable)
     {

@@ -57,6 +57,7 @@ internal static class Program
             RunCompilerWorker();
             return;
         }
+        PreloadOwnNativeLibraries();
         RunApp(args);
     }
 
@@ -177,6 +178,29 @@ internal static class Program
 
             return null;
         };
+    }
+
+    /// <summary>
+    /// Loads the app's own native libraries by full path before anything asks for them by name: Windows then gives that
+    /// copy to every later request by name instead of searching. Git for Windows puts older 32-bit copies of all three
+    /// on PATH, which a 32-bit client found first and failed to start with ("libSkiaSharp 88.1 is incompatible"); a
+    /// 64-bit process skips them only because they are 32-bit. ANGLE is used only when the graphics card draws the
+    /// windows, so it is not loaded otherwise. Separate from <see cref="InitializeAssemblyResolvers"/>: it uses
+    /// Skua.Shared.Avalonia, which only the resolvers find.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PreloadOwnNativeLibraries()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, "Assemblies", "runtimes", Environment.Is64BitProcess ? "win-x64" : "win-x86", "native");
+        List<string> names = ["libSkiaSharp.dll", "libHarfBuzzSharp.dll"];
+        if (Skua.Shared.Avalonia.Utils.UiRendering.UseGpu)
+            names.Add("av_libglesv2.dll");
+        foreach (string name in names)
+        {
+            string path = Path.Combine(directory, name);
+            if (File.Exists(path) && !NativeLibrary.TryLoad(path, out _))
+                System.Diagnostics.Trace.WriteLine($"Could not load {path}.");
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
