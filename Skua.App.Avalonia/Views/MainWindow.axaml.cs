@@ -587,27 +587,12 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private readonly object _logoutLock = new();
-    private Task _lastLogout = Task.CompletedTask;
+    // Login, logout and server-change requests run off the window thread; a login waits for the logouts sent before it.
+    private readonly Skua.Core.Utils.SessionCommands _sessionCommands = new();
 
-    /// <summary>Logs out off the window thread, at once: it may be what stops a login that hangs.</summary>
-    private void RunLogoutCommand(Action logout)
-    {
-        lock (_logoutLock)
-            _lastLogout = Task.Run(logout);
-    }
+    private void RunLogoutCommand(Action logout) => _sessionCommands.RunLogout(logout);
 
-    /// <summary>
-    /// Runs a login or server change off the window thread once the logouts sent before it have finished: a logout
-    /// sent just before a login must not run after it and end the new session.
-    /// </summary>
-    private void RunLoginCommand(Action login)
-    {
-        Task logoutsBefore;
-        lock (_logoutLock)
-            logoutsBefore = _lastLogout;
-        logoutsBefore.ContinueWith(_ => login(), System.Threading.CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-    }
+    private void RunLoginCommand(Action login) => _sessionCommands.RunLogin(login);
 
     private IntPtr WindowSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, nuint uIdSubclass, IntPtr dwRefData)
     {
@@ -709,24 +694,9 @@ public partial class MainWindow : Window
             bool again = wParam.ToInt32() == 1;
             RunLoginCommand(() =>
             {
-                var options = Ioc.Default.GetRequiredService<IScriptOption>();
-                var servers = Ioc.Default.GetRequiredService<IScriptServers>();
                 IScriptInterface bot = Ioc.Default.GetRequiredService<IScriptInterface>();
-                if (servers.IsReloginInProgress)
-                {
-                    bot.Log("Login All: already logging in.");
-                    return;
-                }
-                // Login All is for the accounts that are out: logging in again ends the session of one that plays, and
-                // the server may refuse it for a while after that. LoggedIn, not Playing: a dead character, or one
-                // still entering the world, is in the game too.
-                if (!again && bot.Player.LoggedIn)
-                {
-                    bot.Log("Login All: already in the game.");
-                    return;
-                }
-                string targetServer = string.IsNullOrWhiteSpace(options.ReloginServer) ? "Twilly" : options.ReloginServer;
-                servers.Relogin(targetServer);
+                Skua.Core.Utils.SessionCommands.LoginFromRequest(Ioc.Default.GetRequiredService<IScriptServers>(), bot.Player,
+                    Ioc.Default.GetRequiredService<IScriptOption>(), bot.Log, again);
             });
             return IntPtr.Zero;
         }
