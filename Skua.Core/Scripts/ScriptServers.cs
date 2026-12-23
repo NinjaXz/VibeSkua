@@ -483,9 +483,16 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
+        // Claimed atomically: a second relogin, or one started while another login runs, would log out the first one's
+        // session, and its AutoRelogin save and restore could leave auto relogin off.
+        if (Interlocked.Increment(ref _loginLoops) > 1)
+        {
+            Interlocked.Decrement(ref _loginLoops);
+            ReloginLog("Another login is already running; not starting a relogin.");
+            return false;
+        }
         bool autoRelogSwitch = Options.AutoRelogin;
         Options.AutoRelogin = false;
-        Interlocked.Increment(ref _loginLoops);
         try
         {
             ReloginLog($"Relogging on server {server.Name} [{server.PlayerCount}/{server.MaxPlayers}].");
@@ -536,7 +543,26 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return Task.Run(() => EnsureRelogin(serverName, CancellationToken.None)).GetAwaiter().GetResult();
     }
 
-    public async Task<bool> EnsureRelogin(CancellationToken token)
+    // Counted from the start: the server list is read before EnsureLogin counts the loop, and a Login All or a relogin
+    // must not start in between.
+    public Task<bool> EnsureRelogin(CancellationToken token) => CountLoginLoop(() => EnsureReloginCore(token));
+
+    public Task<bool> EnsureRelogin(string serverName, CancellationToken token) => CountLoginLoop(() => EnsureReloginCore(serverName, token));
+
+    private async Task<bool> CountLoginLoop(Func<Task<bool>> run)
+    {
+        Interlocked.Increment(ref _loginLoops);
+        try
+        {
+            return await run();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _loginLoops);
+        }
+    }
+
+    private async Task<bool> EnsureReloginCore(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         IsIntentionalLogout = false;
@@ -564,7 +590,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return await EnsureLogin(preferredName, token);
     }
 
-    public async Task<bool> EnsureRelogin(string serverName, CancellationToken token)
+    private async Task<bool> EnsureReloginCore(string serverName, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         IsIntentionalLogout = false;
@@ -806,7 +832,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
                     return true;
                 }
 
-                bool connectedAtFailure = IsConnected;
+                bool connectedAtFailure = IsConnected || _entryConnected;
                 ReloginLog($"Attempt {tries}/{Options.ReloginTries} failed on {targetServer.Name} after {loginTime.Elapsed.TotalSeconds:F0}s ({(connectedAtFailure ? "connected, but the game did not finish loading" : "not connected")}; game says: {_loginStatus}). Watchdog aborting attempt.");
                 LeavePreferredServer(serverFailed: true, connected: connectedAtFailure);
                 DisconnectForRelogin();
@@ -849,15 +875,13 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return false;
     }
 
+    // Whether the last WaitForGameEntry reached the game server, also when the connection dropped later.
+    private bool _entryConnected;
+
     private static readonly TimeSpan _connectLimit = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan _worldLoadLimit = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan _reloginRetryLimit = TimeSpan.FromMinutes(2);
 
-    /// <summary>
-    /// Whether a login that has taken <paramref name="elapsed"/> may go on. Without a connection to the game server
-    /// another attempt is better. With one the game is loading, which takes long on a PC that runs many clients:
-    /// aborting there throws the progress away, and the next attempt is no faster.
-    /// </summary>
     /// <summary>
     /// Whether Relogin Fallback tries the preferred server again after <paramref name="failuresOnPreferred"/> failed
     /// logins on it. A connection that never came up ("Connecting to game server...") is usually the server being busy
@@ -868,6 +892,11 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     public static bool KeepPreferredServer(int failuresOnPreferred, int reloginTries, bool connected)
         => failuresOnPreferred < (connected ? 2 : Math.Max(2, reloginTries - 1));
 
+    /// <summary>
+    /// Whether a login that has taken <paramref name="elapsed"/> may go on. Without a connection to the game server
+    /// another attempt is better. With one the game is loading, which takes long on a PC that runs many clients:
+    /// aborting there throws the progress away, and the next attempt is no faster.
+    /// </summary>
     public static bool IsLoginWaitAllowed(TimeSpan elapsed, bool isConnected, int loginTimeoutMs)
     {
         if (!isConnected)
@@ -883,18 +912,20 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         Stopwatch elapsed = Stopwatch.StartNew();
         _loginStatus = string.Empty;
         bool wasConnected = false;
+        _entryConnected = false;
         TimeSpan? lostAt = null;
         try
         {
             while (!(Player.Playing && Flash.IsWorldLoaded) && !token.IsCancellationRequested && !Manager.ShouldExit)
             {
                 bool connected = IsConnected;
-                if (!IsLoginWaitAllowed(elapsed.Elapsed, connected, Options.LoginTimeout))
+                // Once connected the loading limit applies: a short drop gets the grace below, not the connect limit.
+                if (!IsLoginWaitAllowed(elapsed.Elapsed, connected || wasConnected, Options.LoginTimeout))
                     break;
 
                 if (connected)
                 {
-                    wasConnected = true;
+                    wasConnected = _entryConnected = true;
                     lostAt = null;
                 }
                 else if (wasConnected)

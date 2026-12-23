@@ -1159,24 +1159,18 @@ public partial class TabbedHostWindow : Window
     private const int WM_SKUA_JUMP_PLAYER = 0x0400 + 457;
     private const int WM_SKUA_AUTO_ATTACK = 0x0400 + 459;
 
-    private void OnArmySchedulerStart(ScriptSchedulerViewModel.ArmySchedulerMessage m)
+    private async void OnArmySchedulerStart(ScriptSchedulerViewModel.ArmySchedulerMessage m)
     {
         m.Handled = true;
         try
         {
             var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
 
-            int notLoggedInCount = 0;
-            foreach (var info in _tabs.Values)
-            {
-                if (info.ChildHwnd != IntPtr.Zero)
-                {
-                    // With a limit: one client that stopped answering must not freeze the whole window.
-                    IntPtr answered = SendMessageTimeout(info.ChildHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
-                    if (answered == IntPtr.Zero || loggedIn.ToInt32() == 0)
-                        notLoggedInCount++;
-                }
-            }
+            // Asked off the window thread and all at once, each with a limit: clients that stopped answering cost one
+            // limit in all, and the window stays responsive meanwhile.
+            IntPtr[] children = _tabs.Values.Select(info => info.ChildHwnd).Where(hwnd => hwnd != IntPtr.Zero).ToArray();
+            bool[] loggedIn = await Task.WhenAll(children.Select(hwnd => Task.Run(() => IsChildLoggedIn(hwnd))));
+            int notLoggedInCount = loggedIn.Count(answer => !answer);
 
             if (notLoggedInCount > 0)
             {
@@ -1195,6 +1189,12 @@ public partial class TabbedHostWindow : Window
             dialogService.ShowMessageBox("Army Scheduler payload has been broadcasted. All active accounts will now seamlessly rebuild their queues and begin executing the playlist.", "Army Scheduler Started");
         }
         catch { }
+    }
+
+    private static bool IsChildLoggedIn(IntPtr childHwnd)
+    {
+        IntPtr answered = SendMessageTimeout(childHwnd, (uint)WM_SKUA_CHECK_LOGIN, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out IntPtr loggedIn);
+        return answered != IntPtr.Zero && loggedIn.ToInt32() != 0;
     }
 
     private void OnArmySchedulerStop(ScriptSchedulerViewModel.ArmySchedulerStopMessage m)
