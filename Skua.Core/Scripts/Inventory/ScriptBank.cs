@@ -54,8 +54,28 @@ public partial class ScriptBank : IScriptBank
 
     public bool Loaded { get; set; } = false;
 
-    [ObjectBinding("world.bankinfo.items", Default = "new()")]
-    private List<InventoryItem> _items = new();
+    // Read through FlashListReader: the game sends the list only when it changed since the last read. As before (the
+    // binding's default), a read that fails gives an empty list; cancellation is not swallowed.
+    private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.bankinfo.items", i => i.Clone());
+
+    public List<InventoryItem> Items
+    {
+        get
+        {
+            try
+            {
+                return _itemsReader.Read(Flash) ?? new();
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return new();
+            }
+        }
+    }
 
     [ObjectBinding("world.myAvatar.objData.iBankSlots")]
     private int _slots;

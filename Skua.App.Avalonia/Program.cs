@@ -165,6 +165,7 @@ internal static class Program
                 Skua.Shared.Avalonia.Utils.AppShortcutHelper.CreateOrUpdateShortcuts(createIfMissing: false);
             }
             Environment.CurrentDirectory = AppContext.BaseDirectory;
+            Skua.Core.Utils.MemoryUtils.KeepReleasingUnusedPages();
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)

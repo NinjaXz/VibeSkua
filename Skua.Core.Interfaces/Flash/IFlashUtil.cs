@@ -1,4 +1,5 @@
 ﻿using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System.Xml.Linq;
 
 namespace Skua.Core.Interfaces;
@@ -109,11 +110,32 @@ public interface IFlashUtil : IDisposable
     {
         try
         {
-            return JsonConvert.DeserializeObject<T>(GetGameObject(path)!) ?? def;
+            string? json = GetGameObject(path);
+            return IsNullJson(json) ? def : JsonConvert.DeserializeObject<T>(json!) ?? def;
         }
         catch
         {
             return def;
+        }
+    }
+
+    /// <summary>
+    /// Gets several game values in one call, in the order of the paths; a value that can't be read is a JSON null.
+    /// Each call takes a turn on the game's UI thread, which costs far more than reading one more value, so code that
+    /// polls the game reads what it needs together.
+    /// </summary>
+    /// <param name="paths">Plain paths, without [index] parts.</param>
+    /// <returns>The values, or <see langword="null"/> when the call failed.</returns>
+    JArray? GetGameObjects(params string[] paths)
+    {
+        try
+        {
+            string? json = Call("getGameObjects", paths.ToArray<object>());
+            return IsNullJson(json) ? null : JArray.Parse(json!) is { } values && values.Count == paths.Length ? values : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -138,7 +160,8 @@ public interface IFlashUtil : IDisposable
     {
         try
         {
-            return JsonConvert.DeserializeObject<T>(GetGameObjectStatic(path)!);
+            string? json = GetGameObjectStatic(path);
+            return IsNullJson(json) ? NullJsonValue(json, def) : JsonConvert.DeserializeObject<T>(json!);
         }
         catch
         {
@@ -185,7 +208,8 @@ public interface IFlashUtil : IDisposable
     {
         try
         {
-            return JsonConvert.DeserializeObject<T>(CallGameFunction(path, args)!);
+            string? json = CallGameFunction(path, args);
+            return IsNullJson(json) ? default : JsonConvert.DeserializeObject<T>(json!);
         }
         catch
         {
@@ -216,7 +240,8 @@ public interface IFlashUtil : IDisposable
     {
         try
         {
-            return JsonConvert.DeserializeObject<T>(GetArrayObject(path, index)!);
+            string? json = GetArrayObject(path, index);
+            return IsNullJson(json) ? NullJsonValue(json, def) : JsonConvert.DeserializeObject<T>(json!);
         }
         catch
         {
@@ -242,4 +267,11 @@ public interface IFlashUtil : IDisposable
             return new List<T>();
         }
     }
+
+    // Objects the game has not loaded yet come back as nothing or "null" many times a second. Answering those here
+    // gives the same values as letting the deserializer throw, without the cost of an exception each time.
+    private static bool IsNullJson(string? json) => string.IsNullOrEmpty(json) || json == "null";
+
+    // An empty or "null" answer is null for types that can be null, and the default for the rest. No answer is the default.
+    private static T? NullJsonValue<T>(string? json, T? def) => json is null || default(T) is not null ? def : default;
 }

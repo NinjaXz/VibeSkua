@@ -31,6 +31,7 @@ public class QuestDataLoaderService : IQuestDataLoaderService
     public void ClearCache()
     {
         _cachedQuests.Clear();
+        QuestDataFile.Forget();
     }
 
     public async Task<List<QuestData>> GetFromFileAsync(string fileName)
@@ -42,10 +43,9 @@ public class QuestDataLoaderService : IQuestDataLoaderService
         if (_cachedQuests.TryGetValue($"CachedQuests_{fileName}", out List<QuestData>? quests))
             return quests ?? new();
 
-        string text = await File.ReadAllTextAsync(fileName);
-        quests = JsonConvert.DeserializeObject<List<QuestData>>(text);
-        _cachedQuests.Add($"CachedQuests_{fileName}", quests);
-        return quests ?? new();
+        quests = await Task.Run(() => QuestDataFile.Load(fileName));
+        _cachedQuests[$"CachedQuests_{fileName}"] = quests;
+        return quests;
     }
 
     public async Task<List<QuestData>> UpdateAsync(string fileName, bool all, IProgress<string>? progress, CancellationToken token, bool probePastCeiling = false)
