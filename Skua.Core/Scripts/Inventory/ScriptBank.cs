@@ -61,22 +61,20 @@ public partial class ScriptBank : IScriptBank
 
     // Same rule as the inventory (ScriptInventory.Items): a read that failed while the game holds bank items is tried
     // again and logged, instead of looking like an empty bank. Cancellation is never swallowed.
-    private const int ItemsReadRetries = 3;
-    private const int ItemsReadRetryDelayMs = 150;
 
     public List<InventoryItem> Items
     {
         get
         {
             List<InventoryItem>? items = ReadItems(out string? failure);
-            for (int retry = 1; items is null && retry <= ItemsReadRetries; retry++)
+            for (int retry = 1; items is null && retry <= ItemsReadRetry.Retries; retry++)
             {
-                LogItemsReadFailure($"Bank read failed ({failure}); reading again ({retry}/{ItemsReadRetries}).");
-                Thread.Sleep(ItemsReadRetryDelayMs);
+                LogItemsReadFailure($"Bank read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
+                ItemsReadRetry.Pause(Manager);
                 items = ReadItems(out failure);
             }
             if (items is null)
-                LogItemsReadFailure($"Bank read failed ({failure}) after {ItemsReadRetries} retries; treating it as empty.");
+                LogItemsReadFailure($"Bank read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
             return items ?? new();
         }
     }

@@ -249,7 +249,7 @@ public class FlashUtil : IFlashUtil
             object? rawValue = FromFlashXml(el);
             return ConvertParsedValue(rawValue, type) ?? DefaultProvider.GetDefault(type)!;
         }
-        catch (Exception e)
+        catch (Exception e) when (!IsScriptStop(e))
         {
             if (function != "isKicked")
                 _messenger.Send<FlashErrorMessage>(new(e, function, args));
@@ -324,6 +324,11 @@ public class FlashUtil : IFlashUtil
             return DefaultProvider.GetDefault(type);
         }
     }
+
+    // A stop of the script running on this thread goes through: answering it with an empty value would let the
+    // stopped script go on with an empty inventory or bank, or read again and again.
+    private static bool IsScriptStop(Exception ex) =>
+        ex is OperationCanceledException or ThreadInterruptedException && Thread.CurrentThread.Name == "Script Thread";
 
     private static bool IsCrossThreadOrComError(Exception ex)
     {

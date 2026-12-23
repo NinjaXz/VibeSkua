@@ -50,22 +50,20 @@ public partial class ScriptInventory : IScriptInventory
     // A failed read of the items gave an empty list, the same as having no items. Scripts then saw the equipped class as
     // "not equipped and not in the inventory" and stopped, while the game showed it equipped. So a read that failed
     // while the game holds items is tried again, and the failure goes to the debug log.
-    private const int ItemsReadRetries = 3;
-    private const int ItemsReadRetryDelayMs = 150;
 
     public List<InventoryItem> Items
     {
         get
         {
             List<InventoryItem>? items = ReadItems(out string? failure);
-            for (int retry = 1; items is null && retry <= ItemsReadRetries; retry++)
+            for (int retry = 1; items is null && retry <= ItemsReadRetry.Retries; retry++)
             {
-                LogItemsReadFailure($"Inventory read failed ({failure}); reading again ({retry}/{ItemsReadRetries}).");
-                Thread.Sleep(ItemsReadRetryDelayMs);
+                LogItemsReadFailure($"Inventory read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
+                ItemsReadRetry.Pause(Manager);
                 items = ReadItems(out failure);
             }
             if (items is null)
-                LogItemsReadFailure($"Inventory read failed ({failure}) after {ItemsReadRetries} retries; treating it as empty.");
+                LogItemsReadFailure($"Inventory read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
             return items ?? new();
         }
     }

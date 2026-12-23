@@ -53,13 +53,13 @@ public class BankReadTests
         public void Dispose() { }
     }
 
-    private static (ScriptBank Bank, ConcurrentQueue<string> DebugLog) Bank(BankFlash flash)
+    private static (ScriptBank Bank, ConcurrentQueue<string> DebugLog) Bank(BankFlash flash, IScriptManager? manager = null)
     {
         ConcurrentQueue<string> debug = new();
         ILogService logger = Stub.Of<ILogService>(s => s.Set("DebugLog", args => { debug.Enqueue((string)args![0]!); return null; }));
         ScriptBank bank = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptMap>()),
             new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptInventory>()), new(() => Stub.Of<IScriptOption>()),
-            new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>()), logger);
+            new(() => manager ?? Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>()), logger);
         return (bank, debug);
     }
 
@@ -172,6 +172,53 @@ public class BankReadTests
         {
             Assert.Equal(loaded ? 1 : 0, bank.Items.Count);
             Assert.Equal(reads, flash.ItemReads);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(bank);
+        }
+    }
+    // Re-review of #85: the same stop and window-thread rules as the inventory.
+    [Fact]
+    public void Stopping_the_script_during_the_retries_stops_the_bank_read()
+    {
+        using CancellationTokenSource stop = new();
+        BankFlash flash = new() { Reads = new string?[] { null } };
+        (ScriptBank bank, _) = Bank(flash, Stub.Of<IScriptManager>(s => s.Set("ScriptCts", _ => stop)));
+        try
+        {
+            ThreadRun.Start(() => _ = bank.Items, "Script Thread", out Thread thread, out Func<Exception?> error);
+            SpinWait.SpinUntil(() => Volatile.Read(ref flash.ItemReads) >= 1, 5000);
+            stop.Cancel();
+            Assert.True(thread.Join(5000));
+            Assert.IsAssignableFrom<OperationCanceledException>(error());
+            Assert.True(flash.ItemReads < 4, $"The stopped script read the bank {flash.ItemReads} times.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(bank);
+        }
+    }
+
+    [Fact]
+    public void A_window_thread_reads_the_bank_again_without_waiting()
+    {
+        BankFlash flash = new() { Reads = new string?[] { null } };
+        (ScriptBank bank, _) = Bank(flash);
+        try
+        {
+            System.Diagnostics.Stopwatch watch = new();
+            ThreadRun.Start(() =>
+            {
+                SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+                watch.Start();
+                _ = bank.Items;
+                watch.Stop();
+            }, "Window", out Thread thread, out Func<Exception?> error);
+            Assert.True(thread.Join(5000));
+            Assert.Null(error());
+            Assert.True(flash.ItemReads > 1, "The failed read was not tried again.");
+            Assert.True(watch.ElapsedMilliseconds < 150, $"The window thread waited {watch.ElapsedMilliseconds} ms.");
         }
         finally
         {

@@ -56,13 +56,13 @@ public class InventoryReadTests
         public void Dispose() { }
     }
 
-    private static (ScriptInventory Inventory, ConcurrentQueue<string> DebugLog) Inventory(ItemsFlash flash)
+    private static (ScriptInventory Inventory, ConcurrentQueue<string> DebugLog) Inventory(ItemsFlash flash, IScriptManager? manager = null)
     {
         ConcurrentQueue<string> debug = new();
         IScriptPlayer player = Stub.Of<IScriptPlayer>(s => s.Set("LoggedIn", _ => true).Set("Playing", _ => true));
         ILogService logger = Stub.Of<ILogService>(s => s.Set("DebugLog", args => { debug.Enqueue((string)args![0]!); return null; }));
         ScriptInventory inventory = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptOption>()),
-            new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptManager>()),
+            new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptMap>()), new(() => manager ?? Stub.Of<IScriptManager>()),
             new(() => player), logger);
         return (inventory, debug);
     }
@@ -180,5 +180,109 @@ public class InventoryReadTests
         {
             StrongReferenceMessenger.Default.UnregisterAll(inventory);
         }
+    }
+    // Re-review of #85: a stopped script must never get an empty inventory from a failed read, and must not keep reading.
+    [Fact]
+    public void Stopping_the_script_during_the_retries_stops_the_read()
+    {
+        using CancellationTokenSource stop = new();
+        ItemsFlash flash = new() { Reads = new string?[] { null } };
+        IScriptManager manager = Stub.Of<IScriptManager>(s => s.Set("ScriptCts", _ => stop));
+        (ScriptInventory inventory, _) = Inventory(flash, manager);
+        try
+        {
+            ThreadRun.Start(() => _ = inventory.Items, "Script Thread", out Thread thread, out Func<Exception?> error);
+            SpinWait.SpinUntil(() => Volatile.Read(ref flash.ItemReads) >= 1, 5000);
+            stop.Cancel();
+            Assert.True(thread.Join(5000));
+            Assert.IsAssignableFrom<OperationCanceledException>(error());
+            Assert.True(flash.ItemReads < 4, $"The stopped script read {flash.ItemReads} times.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void An_already_stopped_script_does_not_read_again()
+    {
+        using CancellationTokenSource stop = new();
+        stop.Cancel();
+        ItemsFlash flash = new() { Reads = new string?[] { null } };
+        (ScriptInventory inventory, _) = Inventory(flash, Stub.Of<IScriptManager>(s => s.Set("ScriptCts", _ => stop)));
+        try
+        {
+            ThreadRun.Start(() => _ = inventory.Items, "Script Thread", out Thread thread, out Func<Exception?> error);
+            Assert.True(thread.Join(5000));
+            Assert.IsAssignableFrom<OperationCanceledException>(error());
+            Assert.Equal(1, flash.ItemReads);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void A_stop_meant_for_the_script_does_not_affect_other_threads()
+    {
+        using CancellationTokenSource stop = new();
+        stop.Cancel();
+        ItemsFlash flash = new() { Reads = new[] { null, ItemsJson } };
+        (ScriptInventory inventory, _) = Inventory(flash, Stub.Of<IScriptManager>(s => s.Set("ScriptCts", _ => stop)));
+        try
+        {
+            // A plugin or the status bar reading while the script stops still gets its answer.
+            Assert.True(((IScriptInventory)inventory).Contains(ClassName));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    // Re-review of #85: the views read the inventory on the window's thread; retries there must not freeze it.
+    [Fact]
+    public void A_window_thread_reads_again_without_waiting()
+    {
+        ItemsFlash flash = new() { Reads = new string?[] { null } };
+        (ScriptInventory inventory, _) = Inventory(flash);
+        try
+        {
+            System.Diagnostics.Stopwatch watch = new();
+            ThreadRun.Start(() =>
+            {
+                SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+                watch.Start();
+                Assert.Empty(inventory.Items);
+                watch.Stop();
+            }, "Window", out Thread thread, out Func<Exception?> error);
+            Assert.True(thread.Join(5000));
+            Assert.Null(error());
+            Assert.Equal(4, flash.ItemReads);
+            Assert.True(watch.ElapsedMilliseconds < ItemsReadRetryDelay, $"The window thread waited {watch.ElapsedMilliseconds} ms.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    private const int ItemsReadRetryDelay = 150;
+}
+
+internal static class ThreadRun
+{
+    public static void Start(Action action, string name, out Thread thread, out Func<Exception?> error)
+    {
+        Exception? caught = null;
+        thread = new Thread(() =>
+        {
+            try { action(); }
+            catch (Exception e) { caught = e; }
+        }) { Name = name, IsBackground = true };
+        thread.Start();
+        error = () => caught;
     }
 }
