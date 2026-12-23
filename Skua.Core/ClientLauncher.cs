@@ -22,6 +22,8 @@ public static class ClientLauncher
     /// <summary>Set to 1 to always run the clients as 64-bit processes.</summary>
     private const string Force64BitVariable = "VIBESKUA_CLIENT_64BIT";
     private const string RuntimeRoot32Variable = "DOTNET_ROOT_X86";
+    /// <summary>The settings below that the launcher added itself, so a value the user set is never removed.</summary>
+    private const string AddedSettingsVariable = "VIBESKUA_ADDED_RUNTIME_SETTINGS";
 
     /// <summary>
     /// Garbage collector settings (hexadecimal) for the clients: many small processes that should give memory back,
@@ -69,12 +71,19 @@ public static class ClientLauncher
     {
         is32Bit = CanRun32Bit();
         ProcessStartInfo start = CreateStart(is32Bit ? Executable32 : MainExecutable);
+        // A client starting a client hands on the list of what was added, as well as the settings
+        HashSet<string> added = AddedSettings(start);
         foreach ((string name, string value) in _clientRuntimeSettings)
         {
             // A value the user chose wins
             if (!start.Environment.ContainsKey(name))
+            {
                 start.Environment[name] = value;
+                added.Add(name);
+            }
         }
+        if (added.Count > 0)
+            start.Environment[AddedSettingsVariable] = string.Join(',', added);
 
         if (is32Bit)
             start.Environment[RuntimeRoot32Variable] = _runtimeRoot32.Value;
@@ -84,16 +93,27 @@ public static class ClientLauncher
     /// <summary>Keeps the clients from inheriting settings to a program that does not want them.</summary>
     internal static void RemoveClientSettings(ProcessStartInfo start)
     {
+        HashSet<string> added = AddedSettings(start);
         foreach ((string name, string value) in _clientRuntimeSettings)
         {
-            if (start.Environment.TryGetValue(name, out string? current) && current == value)
+            if (added.Contains(name) && start.Environment.TryGetValue(name, out string? current) && current == value)
                 start.Environment.Remove(name);
         }
+        start.Environment.Remove(AddedSettingsVariable);
+    }
+
+    private static HashSet<string> AddedSettings(ProcessStartInfo start)
+    {
+        start.Environment.TryGetValue(AddedSettingsVariable, out string? list);
+        return new((list ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>A 32-bit client ended before it showed its window: use 64-bit clients until this window is closed.</summary>
     public static void Report32BitStartFailure()
     {
+        // Reported by the window search and by the exit handler: say it once
+        if (_failed32Bit)
+            return;
         _failed32Bit = true;
         Trace.WriteLine("A 32-bit client did not start. The next clients run as 64-bit processes.");
     }
@@ -111,7 +131,8 @@ public static class ClientLauncher
 
     private static string? FindRuntimeRoot32()
     {
-        if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64)
+        // Windows on Arm runs x86 programs too; the runtime and Flash checks still decide
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture is not (Architecture.X64 or Architecture.Arm64))
             return null;
 
         List<string?> candidates = [Environment.GetEnvironmentVariable(RuntimeRoot32Variable)];
@@ -141,11 +162,19 @@ public static class ClientLauncher
         bool HasFramework(string name)
         {
             string directory = Path.Combine(root, "shared", name);
-            return Directory.Exists(directory)
-                && Directory.EnumerateDirectories(directory).Any(path =>
-                    Version.TryParse(Path.GetFileName(path), out Version? version)
-                    && version.Major == needed.Major
-                    && version.Minor == needed.Minor);
+            try
+            {
+                return Directory.Exists(directory)
+                    && Directory.EnumerateDirectories(directory).Any(path =>
+                        Version.TryParse(Path.GetFileName(path), out Version? version)
+                        && version.Major == needed.Major
+                        && version.Minor == needed.Minor);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Unreadable counts as missing: the clients then run as 64-bit instead of failing to launch
+                return false;
+            }
         }
     }
 

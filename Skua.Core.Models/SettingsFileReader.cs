@@ -19,7 +19,9 @@ public static class SettingsFileReader
                 return defaultValue;
             using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using JsonDocument document = JsonDocument.Parse(stream);
-            if (document.RootElement.TryGetProperty(section, out JsonElement part)
+            // TryGetProperty throws on anything but an object, and a damaged file must not stop the app from starting
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(section, out JsonElement part)
                 && part.ValueKind == JsonValueKind.Object
                 && part.TryGetProperty(key, out JsonElement value)
                 && value.ValueKind is JsonValueKind.True or JsonValueKind.False)

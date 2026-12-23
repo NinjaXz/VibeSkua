@@ -4145,6 +4145,11 @@ public partial class TabbedHostWindow : Window
                 // when a window was found but its UI-thread attachment has not run yet.
                 if (!childWindowFound && info.ChildHwnd == IntPtr.Zero)
                 {
+                    // Here, before the queue advances: the Exited handler reports it too, but from a later UI-thread
+                    // post, and the next client would already have been started as 32-bit. A client that is only slow
+                    // is not a failure: it may still show its window.
+                    if (is32Bit && p.HasExited && !_isClosing)
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (info.ChildHwnd == IntPtr.Zero)

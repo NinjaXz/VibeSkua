@@ -52,17 +52,27 @@ public sealed class ClientLauncherTests : IDisposable
     [Fact]
     public void Only_clients_get_the_small_process_settings()
     {
-        Assert.Equal("7", ClientLauncher.CreateClientStart(out _).Environment["DOTNET_GCConserveMemory"]);
+        ProcessStartInfo client = ClientLauncher.CreateClientStart(out _);
+        Assert.Equal("7", client.Environment["DOTNET_GCConserveMemory"]);
+        Assert.Contains("DOTNET_GCConserveMemory", client.Environment["VIBESKUA_ADDED_RUNTIME_SETTINGS"]);
 
         // A client hands its own environment to what it starts
         Environment.SetEnvironmentVariable("DOTNET_GCConserveMemory", "7");
+        Environment.SetEnvironmentVariable("VIBESKUA_ADDED_RUNTIME_SETTINGS", "DOTNET_GCConserveMemory");
         try
         {
-            Assert.False(ClientLauncher.CreateWindowStart().Environment.ContainsKey("DOTNET_GCConserveMemory"));
+            ProcessStartInfo window = ClientLauncher.CreateWindowStart();
+            Assert.False(window.Environment.ContainsKey("DOTNET_GCConserveMemory"));
+            Assert.False(window.Environment.ContainsKey("VIBESKUA_ADDED_RUNTIME_SETTINGS"));
+
+            // The same value set by the user, not by the launcher, stays
+            Environment.SetEnvironmentVariable("VIBESKUA_ADDED_RUNTIME_SETTINGS", null);
+            Assert.Equal("7", ClientLauncher.CreateWindowStart().Environment["DOTNET_GCConserveMemory"]);
         }
         finally
         {
             Environment.SetEnvironmentVariable("DOTNET_GCConserveMemory", null);
+            Environment.SetEnvironmentVariable("VIBESKUA_ADDED_RUNTIME_SETTINGS", null);
         }
     }
 }

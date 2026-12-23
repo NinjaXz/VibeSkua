@@ -22,7 +22,7 @@ internal static class Program
     // The Manager keeps its own group (it sets no ID).
     internal const string TaskbarAppId = "VibeSkua";
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 
     [STAThread]
