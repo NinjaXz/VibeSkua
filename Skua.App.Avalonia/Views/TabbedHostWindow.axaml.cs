@@ -1502,22 +1502,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string hostInstanceId = Guid.NewGuid().ToString("N");
-            string executablePath = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(executablePath))
-                throw new InvalidOperationException("Could not locate the VibeSkua executable.");
-
-            ProcessStartInfo startInfo = new();
-            if (executablePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase)
-                || executablePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                startInfo.FileName = executablePath;
-                startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                startInfo.FileName = executablePath;
-            }
-
+            ProcessStartInfo startInfo = Skua.Core.ClientLauncher.CreateWindowStart();
             startInfo.ArgumentList.Add("--host-instance");
             startInfo.ArgumentList.Add(hostInstanceId);
             foreach (string argument in launchArguments[0])
@@ -4040,16 +4025,7 @@ public partial class TabbedHostWindow : Window
             }
 
             Process p = new Process();
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
-            if (exePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase) || exePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                p.StartInfo.FileName = exePath;
-                p.StartInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                p.StartInfo.FileName = exePath;
-            }
+            p.StartInfo = Skua.Core.ClientLauncher.CreateClientStart(out bool is32Bit);
             p.StartInfo.ArgumentList.Add("--embed");
             p.StartInfo.ArgumentList.Add(_hostHwnd.ToInt64().ToString());
             p.StartInfo.ArgumentList.Add("--host-pid");
@@ -4071,6 +4047,8 @@ public partial class TabbedHostWindow : Window
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (is32Bit && info.ChildHwnd == IntPtr.Zero && !_isClosing && _tabs.ContainsKey(newTab))
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
                     CompleteTabLaunch(info, false);
                     info.AccountReservation?.Dispose();
                     info.AccountReservation = null;
@@ -4087,6 +4065,8 @@ public partial class TabbedHostWindow : Window
             catch (Exception ex)
             {
                 p.Dispose();
+                if (is32Bit)
+                    Skua.Core.ClientLauncher.Report32BitStartFailure();
                 CompleteTabLaunch(info, false);
                 info.AccountReservation?.Dispose();
                 info.AccountReservation = null;

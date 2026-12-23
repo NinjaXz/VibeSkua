@@ -17,9 +17,22 @@ internal static class Program
 {
     private static string? _embeddedLifecycleLogPath;
 
+    // One taskbar group for every client window: the 64-bit host and the 32-bit clients run from
+    // different .exe files, and without an explicit ID Windows groups taskbar buttons per .exe.
+    // The Manager keeps its own group (it sets no ID).
+    internal const string TaskbarAppId = "VibeSkua";
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     [STAThread]
     public static void Main(string[] args)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            try { SetCurrentProcessExplicitAppUserModelID(TaskbarAppId); } catch { }
+        }
+
         if (args.Any(argument => string.Equals(argument, "--embed", StringComparison.OrdinalIgnoreCase)))
         {
             try
@@ -179,8 +192,12 @@ internal static class Program
             .UsePlatformDetect()
             .With(new Win32PlatformOptions
             {
-                RenderingMode = new[] { Win32RenderingMode.AngleEgl, Win32RenderingMode.Software },
-                CompositionMode = new[] { Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface }
+                RenderingMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software]
+                    : [Win32RenderingMode.Software],
+                CompositionMode = Skua.Shared.Avalonia.Utils.UiRendering.UseGpu
+                    ? [Win32CompositionMode.WinUIComposition, Win32CompositionMode.RedirectionSurface]
+                    : [Win32CompositionMode.RedirectionSurface]
             });
 #if DEBUG
         builder = builder.WithDeveloperTools();
