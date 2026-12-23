@@ -1,3 +1,5 @@
+using Skua.Core.Models;
+
 namespace Skua.Core.Scripts;
 
 // A login spawns the character on a public map (Battleon), where a bot account standing idle while its script
@@ -13,7 +15,9 @@ public partial class ScriptInterface
     private void ArmHouseAfterLogin()
     {
         _characterLoaded = false;
-        _houseAfterLogin = true;
+        // Off by default: someone who logs in to play does not expect to be moved. Read from the file, because the
+        // option may have been changed in another client's window since this one loaded its settings.
+        _houseAfterLogin = SettingsFileReader.ReadBool("client", "HouseAfterLogin");
     }
 
     private void OnCharacterLoadedForHouse() => _characterLoaded = true;

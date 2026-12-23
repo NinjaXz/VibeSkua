@@ -248,6 +248,10 @@ public class ClientSettings
     [JsonPropertyName("AutoJumpOnPositionChange")]
     public bool AutoJumpOnPositionChange { get; set; } = false;
 
+    /// <summary>After a login on a public spawn map (Battleon), go to the house as soon as the character loads.</summary>
+    [JsonPropertyName("HouseAfterLogin")]
+    public bool HouseAfterLogin { get; set; } = false;
+
     [JsonPropertyName("GrandpaMode")]
     public bool GrandpaMode { get; set; } = false;
 
