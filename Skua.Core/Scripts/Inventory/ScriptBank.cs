@@ -98,10 +98,10 @@ public partial class ScriptBank : IScriptBank
     private List<InventoryItem>? ReadItems(out string? failure)
     {
         failure = null;
+        List<InventoryItem>? items;
         try
         {
-            if (_itemsReader.Read(Flash) is { } items)
-                return items;
+            items = _itemsReader.Read(Flash);
         }
         catch (OperationCanceledException)
         {
@@ -112,15 +112,15 @@ public partial class ScriptBank : IScriptBank
             failure = $"{e.GetType().Name}: {e.Message}";
             return null;
         }
+        if (items is { Count: > 0 })
+            return items;
 
-        // Nothing came back: either the bank is empty or not loaded, or the call itself failed.
+        // Nothing, or an empty list, came back: accept it only when the game confirms it holds no items. A count that
+        // can't be read is a failed read too, except for a bank that was not loaded this session (no items to read yet).
+        int held;
         try
         {
-            if (Flash.GetGameObject<int>("world.bankinfo.items.length") > 0)
-            {
-                failure = "the game holds bank items but the read returned none";
-                return null;
-            }
+            held = Flash.GetGameObject("world.bankinfo.items.length", -1);
         }
         catch (OperationCanceledException)
         {
@@ -128,9 +128,12 @@ public partial class ScriptBank : IScriptBank
         }
         catch
         {
-            // Can't tell: keep the empty list, as before.
+            held = -1;
         }
-        return new();
+        if (held == 0 || (held < 0 && !Loaded))
+            return items ?? new();
+        failure = held > 0 ? "the game holds items but the read returned none" : "the read returned none and the item count could not be read";
+        return null;
     }
 
     [ObjectBinding("world.myAvatar.objData.iBankSlots")]

@@ -21,7 +21,7 @@ public class BankReadTests
     {
         // What each read of world.bankinfo.items returns, in order; the last one repeats.
         public string?[] Reads = { BankJson };
-        public int GameItemCount = 1;
+        public int? GameItemCount = 1; // null: the count can't be read
         public Exception? Throw;
         public int ItemReads;
 
@@ -42,7 +42,7 @@ public class BankReadTests
                         int read = Interlocked.Increment(ref ItemReads) - 1;
                         return Reads[Math.Min(read, Reads.Length - 1)];
                     case "world.bankinfo.items.length":
-                        return GameItemCount.ToString();
+                        return GameItemCount?.ToString();
                 }
             }
             return type == typeof(bool) ? false : null;
@@ -136,6 +136,42 @@ public class BankReadTests
         try
         {
             Assert.Throws<OperationCanceledException>(() => bank.Items);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(bank);
+        }
+    }
+
+    // Sourcery on #85: an empty list is accepted only when the game confirms the bank holds no items.
+    [Fact]
+    public void An_empty_list_while_the_game_holds_bank_items_is_read_again()
+    {
+        BankFlash flash = new() { Reads = new[] { "[]", BankJson } };
+        (ScriptBank bank, _) = Bank(flash);
+        try
+        {
+            Assert.Single(bank.Items);
+            Assert.Equal(2, flash.ItemReads);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(bank);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, 2)]  // a loaded bank whose count can't be read: read again
+    [InlineData(false, 1)] // a bank not loaded this session: nothing to read, no retries
+    public void A_count_that_cannot_be_read_is_a_failed_read_only_for_a_loaded_bank(bool loaded, int reads)
+    {
+        BankFlash flash = new() { Reads = new[] { null, BankJson }, GameItemCount = null };
+        (ScriptBank bank, _) = Bank(flash);
+        bank.Loaded = loaded;
+        try
+        {
+            Assert.Equal(loaded ? 1 : 0, bank.Items.Count);
+            Assert.Equal(reads, flash.ItemReads);
         }
         finally
         {

@@ -24,7 +24,7 @@ public class InventoryReadTests
     {
         // What each read of world.myAvatar.items returns, in order; the last one repeats.
         public string?[] Reads = { ItemsJson };
-        public int GameItemCount = 1;
+        public int? GameItemCount = 1; // null: the count can't be read
         public Exception? Throw;
         public int ItemReads;
 
@@ -45,7 +45,7 @@ public class InventoryReadTests
                         int read = Interlocked.Increment(ref ItemReads) - 1;
                         return Reads[Math.Min(read, Reads.Length - 1)];
                     case "world.myAvatar.items.length":
-                        return GameItemCount.ToString();
+                        return GameItemCount?.ToString();
                 }
             }
             return type == typeof(bool) ? false : null;
@@ -142,6 +142,39 @@ public class InventoryReadTests
         try
         {
             Assert.Throws<OperationCanceledException>(() => inventory.Items);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    // Sourcery on #85: an empty list is accepted only when the game confirms it holds no items.
+    [Fact]
+    public void An_empty_list_while_the_game_holds_items_is_read_again()
+    {
+        ItemsFlash flash = new() { Reads = new[] { "[]", ItemsJson } };
+        (ScriptInventory inventory, _) = Inventory(flash);
+        try
+        {
+            Assert.True(((IScriptInventory)inventory).Contains(ClassName));
+            Assert.Equal(2, flash.ItemReads);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void A_count_that_cannot_be_read_counts_as_a_failed_read()
+    {
+        ItemsFlash flash = new() { Reads = new[] { null, ItemsJson }, GameItemCount = null };
+        (ScriptInventory inventory, _) = Inventory(flash);
+        try
+        {
+            Assert.True(((IScriptInventory)inventory).Contains(ClassName));
+            Assert.Equal(2, flash.ItemReads);
         }
         finally
         {

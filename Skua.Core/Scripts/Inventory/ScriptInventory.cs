@@ -89,10 +89,10 @@ public partial class ScriptInventory : IScriptInventory
     private List<InventoryItem>? ReadItems(out string? failure)
     {
         failure = null;
+        List<InventoryItem>? items;
         try
         {
-            if (_itemsReader.Read(Flash) is { } items)
-                return items;
+            items = _itemsReader.Read(Flash);
         }
         catch (OperationCanceledException)
         {
@@ -103,15 +103,15 @@ public partial class ScriptInventory : IScriptInventory
             failure = $"{e.GetType().Name}: {e.Message}";
             return null;
         }
+        if (items is { Count: > 0 })
+            return items;
 
-        // Nothing came back: either the game has no items yet, or the call itself failed.
+        // Nothing, or an empty list, came back: accept it only when the game confirms it holds no items. A count that
+        // can't be read is a failed read too. A player who is not logged in has no items to read, as before.
+        int held;
         try
         {
-            if (Player.LoggedIn && Flash.GetGameObject<int>("world.myAvatar.items.length") > 0)
-            {
-                failure = "the game holds items but the read returned none";
-                return null;
-            }
+            held = Flash.GetGameObject("world.myAvatar.items.length", -1);
         }
         catch (OperationCanceledException)
         {
@@ -119,9 +119,12 @@ public partial class ScriptInventory : IScriptInventory
         }
         catch
         {
-            // Can't tell: keep the empty list, as before.
+            held = -1;
         }
-        return new();
+        if (held == 0 || !Player.LoggedIn)
+            return items ?? new();
+        failure = held > 0 ? "the game holds items but the read returned none" : "the read returned none and the item count could not be read";
+        return null;
     }
 
     [ObjectBinding("world.myAvatar.objData.iBagSlots")]
