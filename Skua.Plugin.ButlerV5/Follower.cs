@@ -1456,6 +1456,16 @@ public class Follower
 
         int targetX = (int)Math.Round(master.X);
         int targetY = (int)Math.Round(master.Y);
+
+        // The game resets tx/ty to 0,0 on every cell change: the master is standing at
+        // the pad and hasn't walked yet. It is not a position - walking there drags the
+        // butler to the top-left corner and out through any exit on the way.
+        if (targetX == 0 && targetY == 0)
+        {
+            _hasWalkTarget = false;
+            return;
+        }
+
         double deltaX = targetX - player.X;
         double deltaY = targetY - player.Y;
 
