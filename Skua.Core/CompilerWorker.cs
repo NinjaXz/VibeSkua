@@ -45,6 +45,11 @@ public static class CompilerWorker
         if (ExecutablePath is not { } executable || !File.Exists(executable))
             return null;
 
+        // The helper writes to a file of this attempt, and only this process moves it to outputPath. A helper that failed
+        // may still be running (Kill only asks), and must not write over the assembly the client compiles next.
+        // The name ends like outputPath's, as the assembly is named after it; "*.tmp" leftovers are deleted with the old cache files.
+        string attemptPath = Path.Combine(Path.GetDirectoryName(outputPath) ?? string.Empty,
+            $"{Guid.NewGuid():N}-{Path.GetFileNameWithoutExtension(outputPath)}.tmp");
         Session? session = null;
         try
         {
@@ -56,7 +61,9 @@ public static class CompilerWorker
                 session.Enter();
             }
 
-            Result result = session.Compile(source, outputPath, debug, references);
+            Result result = session.Compile(source, attemptPath, debug, references);
+            if (result.Error is null)
+                File.Move(attemptPath, outputPath, true);
             Interlocked.Increment(ref _helperResults);
             return result;
         }
@@ -64,11 +71,24 @@ public static class CompilerWorker
         {
             Trace.WriteLine($"Compiler helper failed, compiling in the client: {e.GetType().Name}: {e.Message}");
             session?.Close();
+            DeleteAttempt(attemptPath);
             return null;
         }
         finally
         {
             session?.Leave();
+        }
+    }
+
+    private static void DeleteAttempt(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Trace.WriteLine($"Compiler helper output not deleted: {e.Message}");
         }
     }
 
@@ -197,9 +217,9 @@ public static class CompilerWorker
                 if (!_process.HasExited)
                 {
                     _process.Kill();
-                    // Kill only asks: wait, so a helper that was about to finish cannot move its assembly over the one
-                    // the client's own compile writes next.
-                    _process.WaitForExit(5000);
+                    // Kill only asks. Nothing depends on the end: a helper still running writes only to its own attempt's file.
+                    if (!_process.WaitForExit(5000))
+                        Trace.WriteLine($"Compiler helper {_process.Id} is still running after it was stopped.");
                 }
             }
             catch (Exception e)
