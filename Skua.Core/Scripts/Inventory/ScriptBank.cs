@@ -17,7 +17,8 @@ public partial class ScriptBank : IScriptBank
         Lazy<IScriptInventory> inventory,
         Lazy<IScriptOption> options,
         Lazy<IScriptManager> manager,
-        Lazy<IScriptPlayer> player)
+        Lazy<IScriptPlayer> player,
+        Lazy<IScriptHouseInv> house)
     {
         _lazyFlash = flash;
         _lazySend = send;
@@ -27,6 +28,7 @@ public partial class ScriptBank : IScriptBank
         _lazyOptions = options;
         _lazyManager = manager;
         _lazyPlayer = player;
+        _lazyHouse = house;
 
         StrongReferenceMessenger.Default.Register<ScriptBank, BankLoadedMessage>(this, (r, m) => r.Loaded = true);
         StrongReferenceMessenger.Default.Register<ScriptBank, BankLoadedMessage, int>(this, (int)MessageChannels.GameEvents, (r, m) => r.Loaded = true);
@@ -42,6 +44,7 @@ public partial class ScriptBank : IScriptBank
     private readonly Lazy<IScriptOption> _lazyOptions;
     private readonly Lazy<IScriptManager> _lazyManager;
     private readonly Lazy<IScriptPlayer> _lazyPlayer;
+    private readonly Lazy<IScriptHouseInv> _lazyHouse;
 
     private IFlashUtil Flash => _lazyFlash.Value;
     private IScriptSend Send => _lazySend.Value;
@@ -51,6 +54,7 @@ public partial class ScriptBank : IScriptBank
     private IScriptOption Options => _lazyOptions.Value;
     private IScriptManager Manager => _lazyManager.Value;
     private IScriptPlayer Player => _lazyPlayer.Value;
+    private IScriptHouseInv House => _lazyHouse.Value;
 
     public bool Loaded { get; set; } = false;
 
@@ -142,9 +146,19 @@ public partial class ScriptBank : IScriptBank
         if (!Inventory.HasSpaceFor(item))
             return false;
         Send.Packet($"%xt%zm%bankToInv%{Map.RoomID}%{item.ID}%{item.CharItemID}%");
-        Wait.ForBankToInventory(item!.Name);
-        return Inventory.Contains(item.ID);
+        // By ID: another item with the same name in the bag would end the wait before the server answers.
+        if (IsHouseItem(item))
+            Wait.ForBankToHouseInventory(item.ID);
+        else
+            Wait.ForBankToInventory(item.ID);
+        return Arrived(item);
     }
+
+    // The game puts unbanked house, floor and wall items in the house inventory, not in the bag.
+    private static bool IsHouseItem(InventoryItem item) =>
+        item.House || item.Category is ItemCategory.House or ItemCategory.WallItem or ItemCategory.FloorItem;
+
+    private bool Arrived(InventoryItem item) => IsHouseItem(item) ? House.Contains(item.ID) : Inventory.Contains(item.ID);
 
     public bool EnsureToInventory(string name, bool loadBank = true)
     {
@@ -158,7 +172,7 @@ public partial class ScriptBank : IScriptBank
         while (!((IScriptBank)this).ToInventory(item) && !Manager.ShouldExit && Player.Playing && ++i < Options.MaximumTries)
             Thread.Sleep(Options.ActionDelay);
 
-        return Inventory.Contains(name);
+        return Arrived(item!);
     }
 
     public bool EnsureToInventory(int id, bool loadBank = true)
@@ -173,6 +187,6 @@ public partial class ScriptBank : IScriptBank
         while (!((IScriptBank)this).ToInventory(item) && !Manager.ShouldExit && Player.Playing && ++i < Options.MaximumTries)
             Thread.Sleep(Options.ActionDelay);
 
-        return Inventory.Contains(id);
+        return Arrived(item!);
     }
 }

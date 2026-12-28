@@ -1,5 +1,6 @@
 using Skua.Core.Interfaces;
 using Skua.Core.Models.Items;
+using Skua.Core.Scripts;
 
 namespace Skua.Tests;
 
@@ -50,5 +51,53 @@ public class BankTests
         public bool EnsureSwap(int invItem, int bankItem, bool loadBank = true) => throw new NotSupportedException();
         public bool EnsureToInventory(string name, bool loadBank = true) => throw new NotSupportedException();
         public bool EnsureToInventory(int id, bool loadBank = true) => throw new NotSupportedException();
+    }
+
+    // The real bank: a move the server applies only while the script waits, as in the game.
+    private static (IScriptBank Bank, List<string> Waits) RealBank(InventoryItem item, List<InventoryItem> bag, List<InventoryItem> house)
+    {
+        List<string> waits = new();
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("GetGameObject", args => args![0] is "world.bankinfo.items" ? new List<InventoryItem> { item } : args.Length > 1 ? args[1] : null));
+        IScriptWait wait = Stub.Of<IScriptWait>(s => s
+            .Set("ForBankToInventory", args =>
+            {
+                waits.Add("bag");
+                // A wait by name ends at once when the bag has another item with that name.
+                if (args![0] is int || !bag.Any(i => i.Name == (string)args[0]!))
+                    bag.Add(item);
+                return true;
+            })
+            .Set("ForBankToHouseInventory", _ => { waits.Add("house"); house.Add(item); return true; }));
+        IScriptInventory inventory = Stub.Of<IScriptInventory>(s => s
+            .Set("Items", _ => bag).Set("HasSpaceFor", _ => true)
+            .Set("Contains", args => bag.Any(i => args![0] is int id ? i.ID == id : i.Name == (string)args[0]!)));
+        IScriptHouseInv houseInv = Stub.Of<IScriptHouseInv>(s => s
+            .Set("Items", _ => house)
+            .Set("Contains", args => house.Any(i => args![0] is int id ? i.ID == id : i.Name == (string)args[0]!)));
+        IScriptBank bank = new ScriptBank(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptMap>()),
+            new(() => wait), new(() => inventory), new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptManager>()),
+            new(() => Stub.Of<IScriptPlayer>()), new(() => houseInv));
+        return (bank, waits);
+    }
+
+    [Theory]
+    [InlineData("House")]
+    [InlineData("Wall Item")]
+    [InlineData("Floor Item")]
+    public void A_house_item_is_looked_for_in_the_house_inventory(string type)
+    {
+        InventoryItem item = new() { ID = 8, Name = "Thing", CategoryString = type, House = true };
+        (IScriptBank bank, List<string> waits) = RealBank(item, [], []);
+        Assert.True(bank.ToInventory(item));
+        Assert.Equal(["house"], waits);
+    }
+
+    [Fact]
+    public void An_item_that_shares_its_name_with_one_in_the_bag_is_waited_for_by_id()
+    {
+        InventoryItem item = new() { ID = 9, Name = "Twin", CategoryString = "Sword" };
+        (IScriptBank bank, _) = RealBank(item, [new InventoryItem { ID = 10, Name = "Twin", CategoryString = "Armor" }], []);
+        Assert.True(bank.ToInventory(item));
     }
 }
