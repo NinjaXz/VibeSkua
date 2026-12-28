@@ -57,18 +57,26 @@ public class CompilerHelperTests : IAsyncLifetime
     [Fact]
     public async Task A_helper_that_ends_during_a_compilation_leaves_it_to_the_client_and_is_replaced()
     {
+        // A helper an earlier test left running would be stopped before this compile's request reaches it, and a new one
+        // would then answer: only the helper this compile starts may be running.
+        foreach (Process idle in Helpers())
+        {
+            idle.Kill();
+            idle.WaitForExit(5000);
+        }
+        await Task.Delay(300); // the client notices the end
+
         CompilerWorker.ExecutablePath = _worker;
         int helperResults = CompilerWorker.HelperResults;
 
         StringBuilder methods = new();
-        // Large, so a helper that is already warm cannot answer before it is stopped.
+        // Large, so the helper cannot answer before it is stopped.
         for (int m = 0; m < 20000; m++)
             methods.Append($"public int M{m}(int x) => x * {m} + {m};\n");
         Stopwatch watch = Stopwatch.StartNew();
         Task<Type?> compile = Task.Run(() => Ioc.Default.GetRequiredService<Compiler>()
             .CompileClassToType($"public class Ended {{ {methods} }} // {Guid.NewGuid()}", Random.Shared.Next(), scriptName: "Ended"));
 
-        // The helper may be a new one or the one an earlier test left running: either way it ends mid-compilation.
         Process[] helpers = [];
         for (int wait = 0; helpers.Length == 0 && wait < 1000; wait++)
         {
