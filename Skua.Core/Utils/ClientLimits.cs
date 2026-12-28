@@ -14,8 +14,9 @@ namespace Skua.Core.Utils;
 public sealed class ClientLimits(IFlashUtil flash)
 {
     public const int LimitedFps = 2;
-    // The game's SoundFX plays every sound through its own SoundTransform, the field "stf".
-    private const string MixerVolumePath = "world.rootClass.mixer.stf.volume";
+    // The game's SoundFX plays every sound through its own SoundTransform, the field "stf". Read from the game's root,
+    // not through "world": a logout clears the world but keeps the mixer, and its volume, for the next login.
+    private const string MixerVolumePath = "mixer.stf.volume";
     // A volume that can't be read (nothing loaded yet) is tried again only this often, in updates (seconds).
     private const int UnreadableVolumePause = 10;
     // A volume the game does not take back is given up after this many updates.
