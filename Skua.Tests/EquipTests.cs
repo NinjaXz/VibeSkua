@@ -38,7 +38,7 @@ public class EquipTests
                 return JsonConvert.SerializeObject(Items);
             if (function == "getGameObject" && args.Length > 0 && (string)args[0] == "world.myAvatar.items")
                 return JsonConvert.SerializeObject(new[] { new { ItemID = CapeId, sName = "Cape", sType = "Cape", sES = "ba", bEquip = Equipped ? 1 : 0, CharItemID = 9, iQty = 1 } });
-            if (function == "callGameFunction" && args.Length > 0 && (string)args[0] == "world.sendEquipItemRequest")
+            if (function == "callGameFunction" && args.Length > 0 && (string)args[0] is "world.sendEquipItemRequest" or "world.equipUseableItem")
             {
                 int send = Interlocked.Increment(ref Sends);
                 SendTimes.Enqueue(Stopwatch.GetTimestamp());
@@ -138,6 +138,43 @@ public class EquipTests
             inventory.EquipItem(CapeId);
             Assert.Equal(1, flash.Sends);
             Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(9));
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    // Review of #86: potions can be equipped in a fight, and an item that is on needs no equip at all.
+    [Fact]
+    public void A_usable_item_is_equipped_in_a_fight_without_waiting()
+    {
+        GameFlash flash = new();
+        (ScriptInventory inventory, _) = Inventory(flash, () => true);
+        Stopwatch watch = Stopwatch.StartNew();
+        try
+        {
+            ((IScriptInventory)inventory).EquipUsableItem(CapeId);
+            Assert.Equal(1, flash.Sends);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"It took {watch.Elapsed}.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
+
+    [Fact]
+    public void An_item_that_is_already_on_is_skipped_at_once_in_a_fight()
+    {
+        GameFlash flash = new() { Equipped = true };
+        (ScriptInventory inventory, _) = Inventory(flash, () => true);
+        Stopwatch watch = Stopwatch.StartNew();
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(0, flash.Sends);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"It took {watch.Elapsed}.");
         }
         finally
         {

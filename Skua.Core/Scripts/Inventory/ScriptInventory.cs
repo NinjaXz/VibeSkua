@@ -79,12 +79,30 @@ public partial class ScriptInventory : IScriptInventory
             return;
         }
 
+        // Already on: the game would send nothing, so there is no fight to wait out and nothing to confirm.
+        if (owned?.Equipped == true)
+        {
+            AddTrace($"skip {owned.Name} ({id}): already on");
+            return;
+        }
+
         EquipWithDiagnostics(owned, id, () =>
         {
             dynamic item = new ExpandoObject();
             item.ItemID = id;
             Flash.CallGameFunction("world.sendEquipItemRequest", item);
         });
+    }
+
+    // A name shared by a class and another item means the class, as in IsEquipped(name).
+    public void EquipItem(string name)
+    {
+        IScriptInventory inventory = this;
+        if (!inventory.TryGetItem(name, out InventoryItem? item))
+            return;
+        if (item!.Category != ItemCategory.Class)
+            item = Items?.Find(i => i.Category == ItemCategory.Class && i.Name == item.Name) ?? item;
+        EquipItem(item.ID);
     }
 
     public void EquipUsableItem(InventoryItem? item)
@@ -99,7 +117,7 @@ public partial class ScriptInventory : IScriptInventory
             dynItem.sFile = item.FileLink;
             dynItem.sName = item.Name;
             Flash.CallGameFunction("world.equipUseableItem", dynItem);
-        });
+        }, waitOutOfCombat: false); // potions and the like can be equipped in a fight
     }
 
     public bool ToBank(InventoryItem item)

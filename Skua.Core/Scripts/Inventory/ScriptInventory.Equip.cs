@@ -289,6 +289,14 @@ public partial class ScriptInventory
         bool equipped = SendAndConfirm(
             () =>
             {
+                // The game sends nothing for an item its own flag says is on. The server has another class on (checked
+                // above), so that flag is out of date: the request goes out as a packet.
+                if (Items?.Find(i => i.ID == target.ID)?.Equipped == true)
+                {
+                    AddTrace($"client already flags {target.Name}: sending the packet directly");
+                    Send.Packet($"%xt%zm%equipItem%{Map.RoomID}%{target.ID}%");
+                    return;
+                }
                 dynamic request = new System.Dynamic.ExpandoObject();
                 request.ItemID = target.ID;
                 Flash.CallGameFunction("world.sendEquipItemRequest", request);
@@ -384,13 +392,14 @@ public partial class ScriptInventory
 
     // Any item but a class: the client's flag stays the answer. The attempt is traced and, when the flag never turns
     // on, logged with the client's state and the server's equip packets, as for classes.
-    private void EquipWithDiagnostics(InventoryItem? target, int id, Action send)
+    private void EquipWithDiagnostics(InventoryItem? target, int id, Action send, bool waitOutOfCombat = true)
     {
         int uid = Player.ID;
         if (uid > 0)
             _myUid = uid;
 
-        WaitOutOfCombat();
+        if (waitOutOfCombat)
+            WaitOutOfCombat();
         Wait.ForActionCooldown(GameActions.EquipItem);
         string name = target?.Name ?? "(not in inventory)";
         string? slot = target?.ItemGroup;

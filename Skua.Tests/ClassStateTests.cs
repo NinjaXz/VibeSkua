@@ -20,6 +20,7 @@ public class ClassStateTests : IDisposable
     private sealed class ClassFlash : IFlashUtil
     {
         public volatile int FlaggedId = Alpha; // the client's own flag
+        public readonly ConcurrentQueue<int> Requests = new(); // what the scripts asked the game to equip
         public int ArmorNamedBeta; // an armor that shares a class's name, when not 0
 
         public event FlashCallHandler? FlashCall { add { } remove { } }
@@ -39,6 +40,8 @@ public class ClassStateTests : IDisposable
                     items.Insert(0, new { ItemID = ArmorNamedBeta, sName = "Beta", sType = "Armor", sES = "co", bEquip = 0, CharItemID = 99, iQty = 1 });
                 return JsonConvert.SerializeObject(items);
             }
+            if (function == "callGameFunction" && args.Length > 1 && (string)args[0] == "world.sendEquipItemRequest")
+                Requests.Enqueue((int)((IDictionary<string, object?>)args[1])["ItemID"]!);
             return type == typeof(bool) ? false : null;
         }
 
@@ -53,17 +56,22 @@ public class ClassStateTests : IDisposable
     private readonly ClassFlash _flash = new();
     private int _uid = Me;
     private readonly ConcurrentQueue<string> _log = new();
+    private readonly ConcurrentQueue<string> _packets = new();
     private readonly ScriptInventory _inventory;
 
     public ClassStateTests()
     {
         IScriptPlayer player = Stub.Of<IScriptPlayer>(s => s.Set("Playing", _ => true).Set("LoggedIn", _ => true).Set("ID", _ => _uid));
         ILogService logger = Stub.Of<ILogService>(s => s.Set("ScriptLog", args => { _log.Enqueue((string)args![0]!); return null; }));
-        _inventory = new(new(() => _flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptWait>()),
-            new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptManager>()), new(() => player), logger);
+        IScriptSend send = Stub.Of<IScriptSend>(s => s.Set("Packet", args => { _packets.Enqueue((string)args![0]!); OnPacket?.Invoke(); return null; }));
+        IScriptWait wait = Stub.Of<IScriptWait>(s => s.Set("ForTrue", args => ((Func<bool>)args![0]!)()));
+        _inventory = new(new(() => _flash), new(() => send), new(() => Stub.Of<IScriptOption>()), new(() => wait),
+            new(() => Stub.Of<IScriptMap>(s => s.Set("RoomID", _ => 42))), new(() => Stub.Of<IScriptManager>()), new(() => player), logger);
     }
 
     public void Dispose() => StrongReferenceMessenger.Default.UnregisterAll(_inventory);
+
+    private Action? OnPacket { get; set; }
 
     private int? Equipped => _inventory.EquippedClass?.ID;
 
@@ -199,6 +207,39 @@ public class ClassStateTests : IDisposable
         Assert.Equal(Beta, Equipped); // the armor is not a class: one class named Beta
         UpdateClass(Me, "Nobody");
         Assert.Equal(Beta, Equipped); // a name no class has does not replace the last clear statement
+    }
+
+    // Review of #86: the game sends no request for a class its own flag says is on, so the packet goes out directly.
+    [Fact]
+    public void A_class_only_the_outdated_client_flag_says_is_on_is_requested_with_a_packet()
+    {
+        Assert.Equal(Alpha, Equipped);
+        EquipPacket(Me, Beta); // the server has Beta on, the client still flags Alpha
+        OnPacket = () => EquipPacket(Me, Alpha);
+
+        _inventory.EquipItem(Alpha);
+
+        Assert.Equal([$"%xt%zm%equipItem%42%{Alpha}%"], _packets);
+        Assert.Empty(_flash.Requests);
+        Assert.Equal(Alpha, Equipped);
+    }
+
+    [Fact]
+    public void A_class_the_client_does_not_flag_is_requested_through_the_game()
+    {
+        _inventory.EquipItem(Beta);
+        Assert.Equal([Beta], _flash.Requests);
+        Assert.Empty(_packets);
+    }
+
+    [Fact]
+    public void Equipping_by_a_name_an_armor_shares_equips_the_class()
+    {
+        _flash.ArmorNamedBeta = 555; // listed first
+        IScriptInventory scripts = _inventory;
+        scripts.EquipItem("Beta");
+        scripts.EquipItems("Beta");
+        Assert.Equal([Beta, Beta], _flash.Requests);
     }
 
     [Fact]

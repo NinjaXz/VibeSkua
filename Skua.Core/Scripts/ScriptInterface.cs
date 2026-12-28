@@ -317,7 +317,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                         return;
                     }
 
-                    InventoryItem? equippedClass = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class });
+                    InventoryItem? equippedClass = Inventory.EquippedClass;
                     // iCurCP is progress within the current class rank; iCPToRank is that rank's point requirement.
                     int currentClassPoints = Flash.GetGameObject<int>("world.myAvatar.objData.iCurCP", 0);
                     int classPointsToRank = Flash.GetGameObject<int>("world.myAvatar.objData.iCPToRank", 0);
