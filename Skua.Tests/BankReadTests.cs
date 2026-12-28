@@ -59,7 +59,7 @@ public class BankReadTests
         ILogService logger = Stub.Of<ILogService>(s => s.Set("DebugLog", args => { debug.Enqueue((string)args![0]!); return null; }));
         ScriptBank bank = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptMap>()),
             new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptInventory>()), new(() => Stub.Of<IScriptOption>()),
-            new(() => manager ?? Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>(s => s.Set("LoggedIn", _ => loggedIn))), logger);
+            new(() => manager ?? Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>(s => s.Set("LoggedIn", _ => loggedIn))), logger, new(() => Stub.Of<IScriptHouseInv>()));
         return (bank, debug);
     }
 
