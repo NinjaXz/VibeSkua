@@ -344,7 +344,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
                     string? className = Flash.GetGameObject<string>("world.myAvatar.objData.strClassName");
                     if (statsClassId == 0 || string.IsNullOrEmpty(className) || className != statsClassName)
                     {
-                        statsClassId = Inventory.Items?.Find(item => item is { Equipped: true, Category: ItemCategory.Class })?.ID ?? 0;
+                        statsClassId = Inventory.EquippedClass?.ID ?? 0;
                         statsClassName = className;
                     }
                     // iCurCP is progress within the current class rank; iCPToRank is that rank's point requirement.

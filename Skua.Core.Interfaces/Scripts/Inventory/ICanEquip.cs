@@ -63,8 +63,7 @@ public interface ICanEquip : ICheckEquipped
     {
         foreach (string t in names)
         {
-            if (TryGetItem(t, out InventoryItem? item))
-                EquipItem(item!.ID);
+            EquipItem(t);
         }
     }
 

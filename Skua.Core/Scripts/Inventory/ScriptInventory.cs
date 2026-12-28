@@ -45,6 +45,7 @@ public partial class ScriptInventory : IScriptInventory
         _lazyManager = manager;
         _lazyPlayer = player;
         _logger = logger;
+        RegisterClassEquipTracking();
     }
 
     // A failed read of the items gave an empty list, the same as having no items. Scripts then saw the equipped class as
@@ -149,28 +150,52 @@ public partial class ScriptInventory : IScriptInventory
 
     public void EquipItem(int id)
     {
-        Wait.ForActionCooldown(GameActions.EquipItem);
-        dynamic item = new ExpandoObject();
-        item.ItemID = id;
-        Flash.CallGameFunction("world.sendEquipItemRequest", item);
-        Wait.ForItemEquip(id);
+        // Classes are checked against the server's equip packets (see ScriptInventory.ClassEquip.cs).
+        if (((IScriptInventory)this).TryGetItem(id, out InventoryItem? owned) && owned!.Category == ItemCategory.Class)
+        {
+            EquipClass(owned);
+            return;
+        }
+
+        // Already on: the game would send nothing, so there is no fight to wait out and nothing to confirm.
+        if (owned?.Equipped == true)
+        {
+            AddTrace($"skip {owned.Name} ({id}): already on");
+            return;
+        }
+
+        EquipWithDiagnostics(owned, id, () =>
+        {
+            dynamic item = new ExpandoObject();
+            item.ItemID = id;
+            Flash.CallGameFunction("world.sendEquipItemRequest", item);
+        });
+    }
+
+    // A name shared by a class and another item means the class, as in IsEquipped(name).
+    public void EquipItem(string name)
+    {
+        IScriptInventory inventory = this;
+        if (!inventory.TryGetItem(name, out InventoryItem? item))
+            return;
+        if (item!.Category != ItemCategory.Class)
+            item = Items?.Find(i => i.Category == ItemCategory.Class && i.Name == item.Name) ?? item;
+        EquipItem(item.ID);
     }
 
     public void EquipUsableItem(InventoryItem? item)
     {
         if (item is null)
             return;
-        Wait.ForActionCooldown(GameActions.EquipItem);
-
-        dynamic dynItem = new ExpandoObject();
-        dynItem.ItemID = item.ID;
-        dynItem.sDesc = item.Description;
-        dynItem.sFile = item.FileLink;
-        dynItem.sName = item.Name;
-
-        Flash.CallGameFunction("world.equipUseableItem", dynItem);
-
-        Wait.ForItemEquip(item.ID);
+        EquipWithDiagnostics(item, item.ID, () =>
+        {
+            dynamic dynItem = new ExpandoObject();
+            dynItem.ItemID = item.ID;
+            dynItem.sDesc = item.Description;
+            dynItem.sFile = item.FileLink;
+            dynItem.sName = item.Name;
+            Flash.CallGameFunction("world.equipUseableItem", dynItem);
+        }, waitOutOfCombat: false); // potions and the like can be equipped in a fight
     }
 
     public bool ToBank(InventoryItem item)

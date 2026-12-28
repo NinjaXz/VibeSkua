@@ -168,14 +168,21 @@ public class ScriptWait : IScriptWait
         return _itemSellEvent.WaitOne((OverrideTimeout ? ItemActionTimeout : timeout) * WAIT_SLEEP);
     }
 
+    // Both stop early when the player is not playing (the name version also when the item is gone, as before), but
+    // report only a real equip: those early stops used to answer true, so an equip lost to death, a map load or an
+    // inventory reload counted as done.
     public bool ForItemEquip(int id, int timeout = 10)
     {
-        return ForTrue(() => !Player.Playing || (Inventory.TryGetItem(id, out InventoryItem? i) && i!.Equipped), OverrideTimeout ? ItemActionTimeout : timeout);
+        bool equipped = false;
+        ForTrue(() => !Player.Playing || (equipped = Inventory.IsEquipped(id)), OverrideTimeout ? ItemActionTimeout : timeout);
+        return equipped;
     }
 
     public bool ForItemEquip(string name, int timeout = 10)
     {
-        return ForTrue(() => !Player.Playing || !Inventory.TryGetItem(name, out InventoryItem? i) || i!.Equipped, OverrideTimeout ? ItemActionTimeout : timeout);
+        bool equipped = false;
+        ForTrue(() => !Player.Playing || !Inventory.TryGetItem(name, out InventoryItem? _) || (equipped = Inventory.IsEquipped(name)), OverrideTimeout ? ItemActionTimeout : timeout);
+        return equipped;
     }
 
     public bool ForBankToInventory(string name, int timeout = 14)
