@@ -143,6 +143,20 @@ foreach ($Target in $Targets) {
         }
     }
 
+    # The 32-bit launcher for the clients. Without it they run as 64-bit processes.
+    $ClientLauncher32 = Join-Path $AppBin "x86\VibeSkua.exe"
+    $TargetLauncher32Dir = Join-Path $Target "x86"
+    if (Test-Path -LiteralPath $ClientLauncher32 -PathType Leaf) {
+        New-Item -ItemType Directory -Path $TargetLauncher32Dir -Force | Out-Null
+        try {
+            Copy-Item -LiteralPath $ClientLauncher32 -Destination $TargetLauncher32Dir -Force -ErrorAction Stop
+        } catch {
+            Write-Warning "File in use, skipped copying x86\VibeSkua.exe to $Target"
+        }
+    } else {
+        Write-Warning "x86\VibeSkua.exe was not built. The packaged clients will use more memory."
+    }
+
     # 2. Copy Root Files from ManagerBin
     $RootManagerFiles = @("VibeSkua.Manager.exe", "VibeSkua.Manager.dll", "VibeSkua.Manager.runtimeconfig.json", "Velopack.dll")
     foreach ($file in $RootManagerFiles) {

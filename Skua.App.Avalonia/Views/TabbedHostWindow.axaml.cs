@@ -252,6 +252,8 @@ public partial class TabbedHostWindow : Window
         public FileStream? AccountReservation { get; set; }
         public bool IsThrottled { get; set; }
         public bool IsCustomNamed { get; set; } = false;
+        /// <summary>The 32-bit client of this tab did not start, and the tab started again as 64-bit.</summary>
+        public bool RestartedAs64Bit { get; set; }
     }
 
     private static FileStream? TryAcquireAccountReservation(string username)
@@ -1506,22 +1508,7 @@ public partial class TabbedHostWindow : Window
             }
 
             string hostInstanceId = Guid.NewGuid().ToString("N");
-            string executablePath = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(executablePath))
-                throw new InvalidOperationException("Could not locate the VibeSkua executable.");
-
-            ProcessStartInfo startInfo = new();
-            if (executablePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase)
-                || executablePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
-            {
-                startInfo.FileName = executablePath;
-                startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
-            }
-            else
-            {
-                startInfo.FileName = executablePath;
-            }
-
+            ProcessStartInfo startInfo = Skua.Core.ClientLauncher.CreateWindowStart();
             startInfo.ArgumentList.Add("--host-instance");
             startInfo.ArgumentList.Add(hostInstanceId);
             foreach (string argument in launchArguments[0])
@@ -4051,7 +4038,8 @@ public partial class TabbedHostWindow : Window
 
         _tabs[newTab] = info;
 
-        EnqueueSpawn(() =>
+        Action spawn = null!;
+        spawn = () =>
         {
             if (_isClosing || !_tabs.ContainsKey(newTab))
             {
@@ -4064,16 +4052,28 @@ public partial class TabbedHostWindow : Window
             }
 
             Process p = new Process();
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? "";
-            if (exePath.EndsWith("dotnet.exe", StringComparison.OrdinalIgnoreCase) || exePath.EndsWith("dotnet", StringComparison.OrdinalIgnoreCase))
+            p.StartInfo = Skua.Core.ClientLauncher.CreateClientStart(out bool is32Bit);
+            Stopwatch startedAt = Stopwatch.StartNew();
+
+            // A 32-bit client that ended, failed to start or hung before it showed its window: the next clients run as
+            // 64-bit, and this tab starts again once as 64-bit instead of closing or staying empty. Runs on the UI
+            // thread. True while this tab is starting again, so the exit of the failed process does not close it.
+            int restarting = 0;
+            bool RestartAs64Bit()
             {
-                p.StartInfo.FileName = exePath;
-                p.StartInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "VibeSkua.dll"));
+                if (Volatile.Read(ref restarting) == 1)
+                    return true;
+                if (!Skua.Core.ClientStartWatch.ShouldRetryAs64Bit(is32Bit, info.ChildHwnd != IntPtr.Zero, info.RestartedAs64Bit,
+                        !_isClosing && _tabs.ContainsKey(newTab)))
+                    return false;
+                Volatile.Write(ref restarting, 1);
+                Skua.Core.ClientLauncher.Report32BitStartFailure();
+                info.RestartedAs64Bit = true;
+                Trace.WriteLine($"The 32-bit client of tab '{tabName}' did not start; starting it again as 64-bit.");
+                EnqueueSpawn(spawn);
+                return true;
             }
-            else
-            {
-                p.StartInfo.FileName = exePath;
-            }
+
             p.StartInfo.ArgumentList.Add("--embed");
             p.StartInfo.ArgumentList.Add(_hostHwnd.ToInt64().ToString());
             p.StartInfo.ArgumentList.Add("--host-pid");
@@ -4095,6 +4095,12 @@ public partial class TabbedHostWindow : Window
             {
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (is32Bit && info.ChildHwnd == IntPtr.Zero && !_isClosing && _tabs.ContainsKey(newTab))
+                    {
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
+                        if (RestartAs64Bit())
+                            return;
+                    }
                     CompleteTabLaunch(info, false);
                     info.AccountReservation?.Dispose();
                     info.AccountReservation = null;
@@ -4111,6 +4117,17 @@ public partial class TabbedHostWindow : Window
             catch (Exception ex)
             {
                 p.Dispose();
+                if (is32Bit)
+                {
+                    Skua.Core.ClientLauncher.Report32BitStartFailure();
+                    if (RestartAs64Bit())
+                    {
+                        Trace.WriteLine($"VibeSkua failed to start the 32-bit client for tab '{tabName}': {ex.Message}");
+                        _isSpawning = false;
+                        Dispatcher.UIThread.Post(ProcessNextSpawn, DispatcherPriority.Background);
+                        return;
+                    }
+                }
                 CompleteTabLaunch(info, false);
                 info.AccountReservation?.Dispose();
                 info.AccountReservation = null;
@@ -4189,6 +4206,13 @@ public partial class TabbedHostWindow : Window
                 // when a window was found but its UI-thread attachment has not run yet.
                 if (!childWindowFound && info.ChildHwnd == IntPtr.Zero)
                 {
+                    // Here, before the queue advances: the Exited handler reports it too, but from a later UI-thread
+                    // post, and the next client would already have been started as 32-bit. A client that is only slow
+                    // is not a failure: it may still show its window.
+                    // A tab closed before its window appeared had its process ended on purpose: not a failure either.
+                    if (is32Bit && p.HasExited
+                        && await Dispatcher.UIThread.InvokeAsync(() => !_isClosing && _tabs.ContainsKey(newTab)))
+                        Skua.Core.ClientLauncher.Report32BitStartFailure();
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (info.ChildHwnd == IntPtr.Zero)
@@ -4197,9 +4221,30 @@ public partial class TabbedHostWindow : Window
                             ProcessNextSpawn();
                         }
                     });
+
+                    // A 32-bit client still running without a window: the queue goes on, and this one gets until the
+                    // deadline. Its window may still come (it attaches itself); if not, it is ended and its tab starts
+                    // again as 64-bit.
+                    if (is32Bit && !p.HasExited && !_isClosing)
+                    {
+                        bool shown = await Skua.Core.ClientStartWatch.WaitForWindowAsync(() => info.ChildHwnd != IntPtr.Zero,
+                            () => p.HasExited || _isClosing, startedAt, Skua.Core.ClientStartWatch.Deadline32Bit);
+                        if (!shown && !p.HasExited && !_isClosing)
+                        {
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                if (info.ChildHwnd != IntPtr.Zero || p.HasExited || !RestartAs64Bit())
+                                    return;
+                                Trace.WriteLine($"The 32-bit client of tab '{tabName}' showed no window in {Skua.Core.ClientStartWatch.Deadline32Bit.TotalSeconds:0} s.");
+                                try { p.Kill(entireProcessTree: true); } catch { }
+                            });
+                        }
+                    }
                 }
             });
-        });
+        };
+
+        EnqueueSpawn(spawn);
 
         #region Tab Interactions
 
