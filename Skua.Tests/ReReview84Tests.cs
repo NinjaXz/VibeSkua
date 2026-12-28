@@ -16,6 +16,8 @@ public class ReReview84Tests
         public readonly Dictionary<string, string?> Values = new();
         public readonly HashSet<string> SilentlyIgnoredWrites = new();
         public bool ThrowOnWrite;
+        /// <summary>Off on the login screen: the game drops its world, and every path through it, at a logout.</summary>
+        public bool HasWorld = true;
         public readonly List<string> Reads = new(), Writes = new();
 
         public event FlashCallHandler? FlashCall { add { } remove { } }
@@ -26,6 +28,10 @@ public class ReReview84Tests
         public object? Call(string function, Type type, params object[] args)
         {
             string path = (string)args[0];
+            if (path.StartsWith("world.") && !HasWorld)
+                throw new InvalidOperationException("There is no world.");
+            if (path.StartsWith("world.rootClass.")) // the root itself
+                path = path["world.rootClass.".Length..];
             switch (function)
             {
                 case "getGameObject":
@@ -49,7 +55,7 @@ public class ReReview84Tests
         public T? Get<T>(string path) => JsonConvert.DeserializeObject<T>(Values[path]!);
     }
 
-    private const string Fps = "stage.frameRate", Quality = "stage.quality", Volume = "world.rootClass.mixer.stf.volume";
+    private const string Fps = "stage.frameRate", Quality = "stage.quality", Volume = "mixer.stf.volume";
 
     private static GameValues Game() => new()
     {
@@ -176,6 +182,22 @@ public class ReReview84Tests
         Assert.Equal(0, game.Get<double>(Volume));
         limits.Update(limitGraphics: false, mute: false);
         Assert.Equal(0.6, game.Get<double>(Volume));
+    }
+
+    [Fact]
+    public void The_volume_is_given_back_when_headless_ends_on_the_login_screen()
+    {
+        GameValues game = Game();
+        ClientLimits limits = new(game);
+        limits.Update(limitGraphics: false, mute: true);
+        Assert.Equal(0, game.Get<double>(Volume));
+
+        game.HasWorld = false; // logged out
+        for (int second = 0; second < 30; second++)
+            limits.Update(limitGraphics: false, mute: false);
+        game.HasWorld = true; // the next login keeps the mixer as it is
+        Assert.Equal(0.6, game.Get<double>(Volume));
+        Assert.False(limits.HasSavedSettings);
     }
 
     [Theory]

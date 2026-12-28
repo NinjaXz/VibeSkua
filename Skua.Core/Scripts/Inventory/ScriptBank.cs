@@ -237,7 +237,7 @@ public partial class ScriptBank : IScriptBank
 
     // The game puts unbanked house, floor and wall items in the house inventory, not in the bag.
     private static bool IsHouseItem(InventoryItem item) =>
-        item.House || item.Category is ItemCategory.House or ItemCategory.WallItem or ItemCategory.FloorItem;
+        item.House || item.CategoryString is "House" or "Wall Item" or "Floor Item";
 
     private bool Arrived(InventoryItem item) => IsHouseItem(item) ? House.Contains(item.ID) : Inventory.Contains(item.ID);
 

@@ -24,6 +24,8 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
     private readonly IDialogService _dialogService;
     private Stopwatch _scriptStopwatch = new();
     private System.Threading.CancellationTokenSource? _queueCts;
+    // Counts the stopped messages, on the thread that sends them.
+    private int _scriptStops;
     
     public ScriptSchedulerViewModel(IScriptManager manager, IFileDialogService fileDialog, IDiscordWebhookService discord, ISettingsService settingsService, IWindowService windowService, IDialogService dialogService) : base("Scheduler")
     {
@@ -35,7 +37,11 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
         _dialogService = dialogService;
         _scriptQueue.CollectionChanged += ScriptQueue_CollectionChanged;
 
-        StrongReferenceMessenger.Default.Register<ScriptSchedulerViewModel, ScriptStoppedMessage, int>(this, (int)MessageChannels.ScriptStatus, (r, m) => Dispatcher.UIThread.Post(r.OnScriptStopped));
+        StrongReferenceMessenger.Default.Register<ScriptSchedulerViewModel, ScriptStoppedMessage, int>(this, (int)MessageChannels.ScriptStatus, (r, m) =>
+        {
+            Interlocked.Increment(ref r._scriptStops);
+            Dispatcher.UIThread.Post(r.OnScriptStopped);
+        });
         StrongReferenceMessenger.Default.Register<ScriptSchedulerViewModel, QueueScriptMessage, int>(this, (int)MessageChannels.ScriptStatus, (r, m) => r.OnQueueScript(m));
     }
 
@@ -452,6 +458,7 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
                 string? previousOverride = _manager.OverrideStorage;
                 bool previousSilentConfig = _manager.SilentConfig;
                 Task<Exception?> start;
+                int stopsBefore = Volatile.Read(ref _scriptStops);
                 try
                 {
                     // StartScript reads both before its first await, so they apply to this start only.
@@ -465,6 +472,11 @@ public partial class ScriptSchedulerViewModel : BotControlViewModelBase
                     _manager.SilentConfig = previousSilentConfig;
                 }
                 Exception? startEx = await start;
+
+                // A start that ends after it was announced (a stop while the script compiles) also sends the stopped
+                // message, and OnScriptStopped moves the queue on: doing it here too would skip the next script.
+                if (startEx != null && Volatile.Read(ref _scriptStops) != stopsBefore)
+                    return;
 
                 if (startEx != null)
                 {

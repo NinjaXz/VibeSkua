@@ -1,3 +1,5 @@
+using CommunityToolkit.Mvvm.Messaging;
+using Avalonia.Threading;
 using Skua.App.Avalonia.ViewModels;
 using Skua.App.Avalonia.ViewModels.AppLogs;
 using Skua.Core.Interfaces;
@@ -244,6 +246,64 @@ public class ScriptStartTests : IAsyncLifetime
             Assert.False(Manager.SilentConfig);
             await scheduler.StopQueueCommand.ExecuteAsync(null);
         }
+    }
+
+    /// <summary>Runs a queue, handling what is posted to the UI thread, until one of its scripts is running.</summary>
+    private async Task<string[]> RunQueueUntilAScriptRunsAsync(Func<Task> afterStart, params string[] scripts)
+    {
+        _client.LoggedInAs = "alice";
+        AppDomain.CurrentDomain.SetData("test.script", null);
+        ScriptSchedulerViewModel scheduler = new(Manager, Stub.Of<IFileDialogService>(), Stub.Of<IDiscordWebhookService>(), Stub.Of<ISettingsService>(), Stub.Of<IWindowService>(), _client.Dialogs);
+        try
+        {
+            foreach (string script in scripts)
+                scheduler.ScriptQueue.Add(new(script));
+            scheduler.StartQueueDirect();
+            await afterStart();
+            for (int i = 0; i < 1000 && AppDomain.CurrentDomain.GetData("test.script") is null; i++)
+            {
+                await UiThread.Run(() => Dispatcher.UIThread.RunJobs());
+                await Task.Delay(10);
+            }
+            return [.. scheduler.ScriptQueue.Select(item => item.Status)];
+        }
+        finally
+        {
+            await scheduler.StopQueueCommand.ExecuteAsync(null);
+            StrongReferenceMessenger.Default.UnregisterAll(scheduler);
+            await UiThread.Run(() => Dispatcher.UIThread.RunJobs());
+        }
+    }
+
+    // The stopped start both sent the stopped message and returned an error, and each moved the queue on.
+    [Fact]
+    public async Task A_stop_while_a_queued_script_compiles_does_not_skip_the_next_one()
+    {
+        string first = TestEnvironment.WriteScript("Q/First.cs", UntilReleased);
+        string second = TestEnvironment.WriteScript("Q/Second.cs", UntilReleased);
+        string third = TestEnvironment.WriteScript("Q/Third.cs", UntilReleased);
+
+        string[] statuses = await RunQueueUntilAScriptRunsAsync(async () =>
+        {
+            Assert.True(Manager.ScriptRunning);
+            Assert.Null(AppDomain.CurrentDomain.GetData("test.script")); // not started yet
+            await Manager.StopScript();
+        }, first, second, third);
+
+        Assert.Equal("Second_Own", AppDomain.CurrentDomain.GetData("test.script"));
+        Assert.Equal(["Completed", "Running", "Queued"], statuses);
+    }
+
+    [Fact]
+    public async Task A_queued_script_that_does_not_compile_is_marked_failed_and_the_next_one_runs()
+    {
+        string next = TestEnvironment.WriteScript("Q/Next.cs", UntilReleased);
+        string last = TestEnvironment.WriteScript("Q/Last.cs", UntilReleased);
+
+        string[] statuses = await RunQueueUntilAScriptRunsAsync(() => Task.CompletedTask, _broken, next, last);
+
+        Assert.Equal("Next_Own", AppDomain.CurrentDomain.GetData("test.script"));
+        Assert.Equal(["Failed", "Running", "Queued"], statuses);
     }
 
     [Fact]

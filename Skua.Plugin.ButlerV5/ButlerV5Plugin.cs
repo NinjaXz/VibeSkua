@@ -22,6 +22,14 @@ public class ButlerV5Plugin : ISkuaPlugin
         new Option<bool>("passiveAttack", "Only attack when master attacks",
             "While following: only fight while the master is fighting.\n" +
             "Off = always attack, like Butler v3 did. Default: Off.", false),
+        new Option<bool>("preBuff", "EXPERIMENTAL: keep buffing with no enemy",
+            "While following in the master's cell with nothing to fight, keep casting the\n" +
+            "class's friendly skills (the ones whose tooltip says 'friendly target') as soon\n" +
+            "as they're ready, so buffs are up before the fight starts. Works with any class.\n" +
+            "With 'Only attack when master attacks' on, it also buffs next to idle monsters,\n" +
+            "but waits while anyone in the cell is fighting: buffing them would pull aggro.\n" +
+            "Uses mana. Ignored in leech mode. Default: Off.",
+            false),
         new Option<bool>("antiLagSummoned", "AntiLag while summoned",
             "Turn on Skua's AntiLag (Lag Killer, animation cuts, hidden monsters) while\n" +
             "this account is summoned by a master. Great for background alts when you're\n" +
@@ -233,6 +241,7 @@ public class ButlerV5Plugin : ISkuaPlugin
         _follower = new Follower(_bot!, new FollowerSettings
         {
             PassiveAttack = () => GetOption("passiveAttack", false),
+            PreBuff = () => GetOption("preBuff", false),
             GotoDelayMs = () => GetOptionInt("gotoDelay", 500),
             RescueThreshold = () => GetOptionInt("rescueThreshold", 3),
             LeechMode = () => GetOption("leechMode", false),
