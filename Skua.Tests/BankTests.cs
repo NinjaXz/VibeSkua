@@ -81,13 +81,15 @@ public class BankTests
         return (bank, waits);
     }
 
+    // The game goes by either: most house items come with bHouse off and only their type tells.
     [Theory]
-    [InlineData("House")]
-    [InlineData("Wall Item")]
-    [InlineData("Floor Item")]
-    public void A_house_item_is_looked_for_in_the_house_inventory(string type)
+    [InlineData("House", false)]
+    [InlineData("Wall Item", false)]
+    [InlineData("Floor Item", false)]
+    [InlineData("Item", true)]
+    public void A_house_item_is_looked_for_in_the_house_inventory(string type, bool flagged)
     {
-        InventoryItem item = new() { ID = 8, Name = "Thing", CategoryString = type, House = true };
+        InventoryItem item = new() { ID = 8, Name = "Thing", CategoryString = type, House = flagged };
         (IScriptBank bank, List<string> waits) = RealBank(item, [], []);
         Assert.True(bank.ToInventory(item));
         Assert.Equal(["house"], waits);
