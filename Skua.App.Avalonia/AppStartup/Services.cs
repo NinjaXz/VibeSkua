@@ -99,6 +99,7 @@ public static class Services
         services.AddSingleton<IJunkService, JunkService>();
         services.AddSingleton<BackgroundThemeService>();
         services.AddSingleton<IRemoteControlService, RemoteControlService>();
+        services.AddSingleton<IScriptOptionProfileResolver, ScriptOptionProfileResolver>();
 
         return services;
     }

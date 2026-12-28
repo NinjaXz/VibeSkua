@@ -28,6 +28,8 @@ public class Externalizer {
 
         // Game object access
         this.addCallback("getGameObject", Main.getGameObject);
+        this.addCallback("getListIfChanged", Main.getListIfChanged);
+        this.addCallback("getGameObjects", Main.getGameObjects);
         this.addCallback("getGameObjectS", Main.getGameObjectS);
         this.addCallback("getGameObjectKey", Main.getGameObjectKey);
         this.addCallback("setGameObject", Main.setGameObject);
@@ -92,6 +94,7 @@ public class Externalizer {
         this.addCallback("isFavoriteItem", Inventory.isFavoriteItem);
         this.addCallback("inventoryPool", Inventory.inventoryPool);
         this.addCallback("inventoryHasSpaceFor", Inventory.inventoryHasSpaceFor);
+        this.addCallback("equipState", Inventory.equipState);
 
         // Shop
         this.addCallback("buyItemByName", Shop.buyItemByName);

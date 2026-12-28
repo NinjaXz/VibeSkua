@@ -189,7 +189,10 @@ public class LoadoutService : ILoadoutService
     {
         EnsureLoaded();
         var profile = new LoadoutProfile { Name = name };
-        var equipped = _bot.Inventory.Items.Where(i => i.Equipped);
+        // The class goes by the server (EquippedClass): the client's flag can fall behind after a class change.
+        var equipped = _bot.Inventory.Items.Where(i => i.Equipped && i.Category != ItemCategory.Class).ToList();
+        if (_bot.Inventory.EquippedClass is { } equippedClass)
+            equipped.Insert(0, equippedClass);
         foreach (var item in equipped)
         {
             string cleanName = item.Name.Replace("&amp;", "&");
@@ -280,7 +283,7 @@ public class LoadoutService : ILoadoutService
                 bool needsEnhancement = false;
                 var scriptBody = new System.Text.StringBuilder();
 
-                var classItem = _bot.Inventory.Items.FirstOrDefault(i => i.Equipped && i.Name.Replace("&amp;", "&").Equals(loadout.Class, StringComparison.OrdinalIgnoreCase));
+                var classItem = _bot.Inventory.EquippedClass is { } onClass && onClass.Name.Replace("&amp;", "&").Equals(loadout.Class, StringComparison.OrdinalIgnoreCase) ? onClass : null;
                 if (classItem != null && (classItem.EnhancementPatternID != cPattern || classItem.ProcID != cProc))
                 {
                     scriptBody.AppendLine($@"        adv.EnhanceItem(""{loadout.Class}"", (EnhancementType){cPattern}, CapeSpecial.None, HelmSpecial.None, WeaponSpecial.None);");
@@ -383,7 +386,10 @@ public class LoadoutEnhancerTemp
         
         try
         {
-            var equippedItem = _bot.Inventory.Items.FirstOrDefault(i => i.Equipped && i.Name.Replace("&amp;", "&").Equals(lowerName, StringComparison.OrdinalIgnoreCase));
+            // Classes go by the server (EquippedClass), other items by their flag.
+            if (_bot.Inventory.EquippedClass is { } onClass && onClass.Name.Replace("&amp;", "&").Equals(lowerName, StringComparison.OrdinalIgnoreCase))
+                return true;
+            var equippedItem = _bot.Inventory.Items.FirstOrDefault(i => i.Equipped && i.Category != ItemCategory.Class && i.Name.Replace("&amp;", "&").Equals(lowerName, StringComparison.OrdinalIgnoreCase));
             if (equippedItem != null) return true;
 
             var invItem = _bot.Inventory.Items.FirstOrDefault(i => i.Name.Replace("&amp;", "&").Equals(lowerName, StringComparison.OrdinalIgnoreCase));

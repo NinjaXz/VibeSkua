@@ -12,6 +12,14 @@ public interface IScriptInventory : ICanEquip
     /// <summary>Whether the game provides separate bag, misc, class and house pools.</summary>
     bool HasCategories { get; }
 
+    /// <summary>
+    /// The class the player has on. Goes by the server's last word on it (its equip packet or the class flagged in
+    /// the last inventory load), because the client's own flag can fall behind after a class change; falls back to
+    /// the client's flag when the server said nothing this session.
+    /// </summary>
+    /// <remarks>The default (for other implementations) is the client's flag, as before.</remarks>
+    InventoryItem? EquippedClass => Items?.Find(i => i.Category == ItemCategory.Class && i.Equipped);
+
     /// <summary>The current misc capacity, including server overrides; zero on older games.</summary>
     int MiscSlots { get; }
     int MiscUsedSlots { get; }

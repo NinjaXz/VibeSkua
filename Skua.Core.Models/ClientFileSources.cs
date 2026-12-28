@@ -13,7 +13,23 @@ public static class ClientFileSources
     public static string DisplayVersion { get; } = IsNightly ? AssemblyVersion + "-N" : AssemblyVersion;
 
     public static string LegacySkuaDIR { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Skua");
-    public static string SkuaDIR { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeSkua");
+
+    /// <summary>
+    /// Environment variable naming another data folder, used by the automated tests so they never touch the user's
+    /// accounts and settings. Unset in normal use.
+    /// </summary>
+    public const string DataDirVariable = "VIBESKUA_DATA_DIR";
+    private static readonly string? _dataDirOverride = Environment.GetEnvironmentVariable(DataDirVariable) is { Length: > 0 } dir ? Path.GetFullPath(dir) : null;
+
+    public static string SkuaDIR { get; } = _dataDirOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeSkua");
+
+    /// <summary>
+    /// Name of a machine-wide mutex or event for the data folder in use: processes using another data folder
+    /// neither wait for nor signal the ones using the normal one.
+    /// </summary>
+    public static string GlobalName(string name) =>
+        _dataDirOverride is null ? $@"Global\{name}" : $@"Global\{name}.{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(_dataDirOverride.ToUpperInvariant())))[..16]}";
+
     public static string VibeSkuaDIR => SkuaDIR;
     public static string SkuaSettingsDIR { get; } = Path.Combine(SkuaDIR, "Skua.settings.json");
     public static string SkuaScriptsDIR { get; } = Path.Combine(SkuaDIR, "Scripts");
@@ -40,6 +56,8 @@ public static class ClientFileSources
             if (_migrationAttempted)
                 return;
             _migrationAttempted = true;
+            if (_dataDirOverride is not null)
+                return;
 
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string vibeSkuaDir = Path.Combine(appData, "VibeSkua");

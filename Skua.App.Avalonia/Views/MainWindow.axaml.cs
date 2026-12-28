@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Messaging;
 using Material.Icons;
+using Newtonsoft.Json.Linq;
 using Material.Icons.Avalonia;
 using Skua.App.Avalonia.Services;
 using Skua.App.Avalonia.ViewModels;
@@ -104,6 +105,7 @@ public partial class MainWindow : Window
     private const int WM_SKUA_OPEN_BANK = 0x0400 + 460;
     private const int WM_SKUA_CHANGE_SERVER = 0x0400 + 465;
     private const int WM_SKUA_CHILD_OPTION = 0x0400 + 466;
+    private const int WM_SKUA_SAVE_LOGS = 0x0400 + 467;
     // Set while applying an option the host sent, so it isn't echoed back (host and tabs would ping-pong).
     private bool _applyingHostOption;
 
@@ -118,8 +120,29 @@ public partial class MainWindow : Window
     private DispatcherTimer? _tabTitleSyncTimer;
     private bool _isFlashLoaded;
     private bool _isTitleBarPermanentlyHidden = false;
-    private int _preThrottleFPS = -1;
-    private string? _preThrottleQuality = null;
+    private bool _isHiddenTab;
+    // Frame rate, quality and sound limits of a hidden tab or headless mode, and giving the account's own back.
+    private readonly Skua.Core.Utils.ClientLimits _limits;
+    private Skua.Core.Utils.StatusFileWriter? _locationWriter;
+
+    private bool IsGraphicsLimited => _isHiddenTab || _options.HeadlessMode;
+
+    private void SetHiddenTab(bool hidden)
+    {
+        if (hidden == _isHiddenTab)
+            return;
+
+        _isHiddenTab = hidden;
+        UpdateGraphicsLimit();
+        if (hidden)
+            Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
+    }
+
+    /// <summary>
+    /// Applies or lifts the limits after the tab was hidden or shown, or headless mode was switched; also runs every
+    /// second, which keeps the limit and tries again to give back a setting that did not take.
+    /// </summary>
+    private void UpdateGraphicsLimit() => _limits.Update(IsGraphicsLimited, _options.HeadlessMode);
 
     public void HideTitleBar()
     {
@@ -143,6 +166,7 @@ public partial class MainWindow : Window
         _mainViewModel = Ioc.Default.GetRequiredService<MainViewModel>();
         _mainMenuVm = Ioc.Default.GetRequiredService<MainMenuViewModel>();
         _flash = Ioc.Default.GetRequiredService<IFlashUtil>();
+        _limits = new(_flash);
         _options = Ioc.Default.GetRequiredService<IScriptOption>();
         _startup = Ioc.Default.GetRequiredService<SkuaStartupHandler>();
         _options.PropertyChanged += (s, e) =>
@@ -321,6 +345,7 @@ public partial class MainWindow : Window
                         bool isHeadless = _options.HeadlessMode;
                         if (HeadlessOverlay != null) HeadlessOverlay.IsVisible = isHeadless;
                         if (FlashHost != null) FlashHost.IsVisible = !isHeadless && _isFlashLoaded;
+                        UpdateGraphicsLimit();
                     });
                 }
             };
@@ -356,8 +381,12 @@ public partial class MainWindow : Window
 
         _tabTitleSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         string lastWrittenUsername = "";
+        string? shownGameClass = null;
+        string shownClassName = "None";
+        DateTime shownClassRead = DateTime.MinValue;
         _tabTitleSyncTimer.Tick += (s, ev) =>
         {
+            UpdateGraphicsLimit(); // keeps the limit, or retries giving back the account's settings
             try
             {
                 var bot = Ioc.Default.GetRequiredService<IScriptInterface>();
@@ -377,37 +406,53 @@ public partial class MainWindow : Window
 
                 IScriptMap map = Ioc.Default.GetRequiredService<IScriptMap>();
                 IScriptPlayer player = Ioc.Default.GetRequiredService<IScriptPlayer>();
-                IScriptOption options = Ioc.Default.GetRequiredService<IScriptOption>();
 
-                string mapName = (map.Loaded && !string.IsNullOrWhiteSpace(map.Name)) ? map.Name : "Enter";
-                string cell = string.IsNullOrWhiteSpace(player.Cell) ? "Enter" : player.Cell;
-                string pad = string.IsNullOrWhiteSpace(player.Pad) ? "Spawn" : player.Pad;
+                // One call for all of it; these were some 25 calls a second on the thread the game draws on.
+                if (bot.Flash.GetGameObjects(StatusPaths) is not { } game)
+                    return;
+                string gameMap = Status<string>(game, 0) ?? string.Empty;
+                bool mapLoaded = !Status<bool>(game, 1) && game[2].Type == JTokenType.Null;
+                string mapName = mapLoaded && !string.IsNullOrWhiteSpace(gameMap) ? gameMap : "Enter";
+                string cell = Status<string>(game, 3) is { } gameCell && !string.IsNullOrWhiteSpace(gameCell) ? gameCell : "Enter";
+                string pad = Status<string>(game, 4) is { } gamePad && !string.IsNullOrWhiteSpace(gamePad) ? gamePad : "Spawn";
 
-                int hp = player.Health;
-                int maxHp = player.MaxHealth;
-                int mp = player.Mana;
-                int maxMp = player.MaxMana;
-                int level = player.Level;
-                int gold = player.Gold;
-                int coins = player.Coins;
-                string className = player.CurrentClass?.Name ?? "None";
-                int classRank = player.CurrentClassRank;
-                bool inCombat = player.InCombat;
-                bool alive = player.Alive;
-                bool hasTarget = player.HasTarget;
-                string targetName = player.Target?.Name ?? string.Empty;
-                int targetHp = player.Target?.HP ?? 0;
-                int targetMaxHp = player.Target?.MaxHP ?? 0;
+                // Like the player's own properties: the live value, or the character's when there is none.
+                int Live(int index) => Skua.Core.Utils.PlayerValues.LiveOrCharacter(Status<int>(game, index), Status<int>(game, index + 1));
+                int hp = Live(5);
+                int maxHp = Live(7);
+                int mp = Live(9);
+                int maxMp = Live(11);
+                int level = Live(13);
+                int gold = Status<int>(game, 15);
+                int coins = Status<int>(game, 16);
+                // CurrentClass reads the whole inventory: only do it when the game names another class, and now and then.
+                string? gameClass = Status<string>(game, 17);
+                if (gameClass != shownGameClass || shownClassName == "None" || DateTime.UtcNow - shownClassRead > TimeSpan.FromSeconds(10))
+                {
+                    shownClassName = player.CurrentClass?.Name ?? "None";
+                    shownGameClass = gameClass;
+                    shownClassRead = DateTime.UtcNow;
+                }
+                string className = shownClassName;
+                int classRank = Status<int>(game, 18);
+                int state = Status<int>(game, 19);
+                bool inCombat = state == 2;
+                bool alive = state > 0;
+                var target = player.Target;
+                bool hasTarget = target?.Alive ?? false;
+                string targetName = target?.Name ?? string.Empty;
+                int targetHp = target?.HP ?? 0;
+                int targetMaxHp = target?.MaxHP ?? 0;
 
                 // Report the server-assigned room number rather than the internal area ID or requested private-room number.
-                string room = map.RoomNumber > 0 ? map.RoomNumber.ToString() : string.Empty;
+                int roomNumber = map.RoomNumber;
+                string room = roomNumber > 0 ? roomNumber.ToString() : string.Empty;
                 var scriptManager = Ioc.Default.GetService<IScriptManager>();
                 string serverName = bot.Servers?.LastName ?? string.Empty;
                 bool isScriptRunning = scriptManager?.ScriptRunning ?? false;
                 string scriptName = System.IO.Path.GetFileName(scriptManager?.LoadedScript ?? string.Empty);
 
-                string locationFile = System.IO.Path.Combine(dir, $"{Environment.ProcessId}.location.json");
-                string temporaryFile = locationFile + ".tmp";
+                _locationWriter ??= new(System.IO.Path.Combine(dir, $"{Environment.ProcessId}.location.json"));
                 string locationJson = JsonSerializer.Serialize(new
                 {
                     Map = mapName,
@@ -437,18 +482,42 @@ public partial class MainWindow : Window
                     ScriptName = scriptName,
                     UpdatedUtc = DateTime.UtcNow
                 });
-                System.IO.File.WriteAllText(temporaryFile, locationJson);
-                System.IO.File.Move(temporaryFile, locationFile, true);
+                // Off this thread (a slow disk would freeze the game); a write still going skips this one.
+                _locationWriter.Write(locationJson);
             }
             catch { }
         };
         _tabTitleSyncTimer.Start();
     }
 
+
+    // What the once-a-second status file needs. The pairs are the live value and the character's own one.
+    private static readonly string[] StatusPaths =
+    {
+        "world.strMapName", "world.mapLoadInProgress",
+        "mcConnDetail.stage.frameRate", // null unless the loading screen is on the stage
+        "world.strFrame", "world.strPad",
+        "world.myAvatar.dataLeaf.intHP", "world.myAvatar.objData.intHP",
+        "world.myAvatar.dataLeaf.intHPMax", "world.myAvatar.objData.intHPMax",
+        "world.myAvatar.dataLeaf.intMP", "world.myAvatar.objData.intMP",
+        "world.myAvatar.dataLeaf.intMPMax", "world.myAvatar.objData.intMPMax",
+        "world.myAvatar.dataLeaf.intLevel", "world.myAvatar.objData.intLevel",
+        "world.myAvatar.objData.intGold", "world.myAvatar.objData.intCoins",
+        "world.myAvatar.objData.strClassName", "world.myAvatar.objData.iRank",
+        "world.myAvatar.dataLeaf.intState",
+    };
+
+    private static T? Status<T>(JArray values, int index)
+    {
+        try { return values[index].Type == JTokenType.Null ? default : values[index].ToObject<T>(); }
+        catch { return default; }
+    }
+
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
         App.DisposeTrayIcon();
         _tabTitleSyncTimer?.Stop();
+        _locationWriter?.Close(TimeSpan.FromSeconds(2)); // no write still going can bring the file back after this
         try
         {
             string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VibeSkuaTabs");
@@ -586,6 +655,13 @@ public partial class MainWindow : Window
         return true;
     }
 
+    // Login, logout and server-change requests run off the window thread; a login waits for the logouts sent before it.
+    private readonly Skua.Core.Utils.SessionCommands _sessionCommands = new();
+
+    private void RunLogoutCommand(Action logout) => _sessionCommands.RunLogout(logout);
+
+    private void RunLoginCommand(Action login) => _sessionCommands.RunLogin(login);
+
     private IntPtr WindowSubclassProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam, nuint uIdSubclass, IntPtr dwRefData)
     {
         if (uMsg == WM_NCACTIVATE)
@@ -682,23 +758,34 @@ public partial class MainWindow : Window
         }
         else if (uMsg == WM_SKUA_LOGIN)
         {
-            Task.Run(() => 
+            // wParam 1: log in again, also when already in the game
+            bool again = wParam.ToInt32() == 1;
+            RunLoginCommand(() =>
             {
-                var options = Ioc.Default.GetRequiredService<IScriptOption>();
-                var servers = Ioc.Default.GetRequiredService<IScriptServers>();
-                string targetServer = string.IsNullOrWhiteSpace(options.ReloginServer) ? "Twilly" : options.ReloginServer;
-                servers.Relogin(targetServer);
+                IScriptInterface bot = Ioc.Default.GetRequiredService<IScriptInterface>();
+                Skua.Core.Utils.SessionCommands.LoginFromRequest(Ioc.Default.GetRequiredService<IScriptServers>(), bot.Player,
+                    Ioc.Default.GetRequiredService<IScriptOption>(), bot.Log, again);
             });
             return IntPtr.Zero;
         }
         else if (uMsg == 0x0400 + 448) // WM_SKUA_LOGOUT
         {
-            Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+            RunLogoutCommand(() =>
+            {
+                try
+                {
+                    Ioc.Default.GetRequiredService<IScriptServers>().Logout();
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine($"Army Control logout failed: {ex.GetType().Name}: {ex.Message}");
+                }
+            });
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_CHANGE_SERVER)
         {
-            Task.Run(() =>
+            RunLoginCommand(() =>
             {
                 try
                 {
@@ -715,6 +802,15 @@ public partial class MainWindow : Window
                     Trace.WriteLine($"Army Control server change failed: {ex.GetType().Name}: {ex.Message}");
                 }
             });
+            return IntPtr.Zero;
+        }
+        else if (uMsg == WM_SKUA_SAVE_LOGS)
+        {
+            // wParam: this tab's 1-based position in the host window; lParam: the export's token, which names the
+            // request file holding the target folder (one file per export, so simultaneous exports don't collide).
+            int position = wParam.ToInt32();
+            int requestToken = lParam.ToInt32();
+            Task.Run(() => SaveScriptLogForHost(position, requestToken));
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_JUMP_MAP)
@@ -879,7 +975,7 @@ public partial class MainWindow : Window
                 {
                     string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "skua_global_playlist.json");
                     var scheduler = Ioc.Default.GetRequiredService<Skua.Shared.Avalonia.ViewModels.ScriptSchedulerViewModel>();
-                    var resolvedItems = new System.Collections.Generic.List<(string path, string name, Guid id)>();
+                    var resolvedItems = new System.Collections.Generic.List<(string path, string name, Guid id, string? profile)>();
 
                     if (System.IO.File.Exists(tempFile))
                     {
@@ -896,6 +992,7 @@ public partial class MainWindow : Window
                                         string rawPath = string.Empty;
                                         string rawName = string.Empty;
                                         Guid id = Guid.NewGuid();
+                                        string? profile = null;
 
                                         if (el.ValueKind == System.Text.Json.JsonValueKind.String)
                                         {
@@ -909,6 +1006,9 @@ public partial class MainWindow : Window
                                                 rawName = nProp.GetString() ?? string.Empty;
                                             if (el.TryGetProperty("Id", out var idProp) && idProp.TryGetGuid(out var parsedGuid))
                                                 id = parsedGuid;
+                                            // The options profile the host chose for this queued script
+                                            if ((el.TryGetProperty("OptionsProfile", out var opProp) || el.TryGetProperty("optionsProfile", out opProp)) && opProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                                                profile = opProp.GetString();
                                         }
 
                                         if (string.IsNullOrWhiteSpace(rawPath))
@@ -935,7 +1035,7 @@ public partial class MainWindow : Window
                                         if (System.IO.File.Exists(resolved))
                                         {
                                             string displayName = !string.IsNullOrWhiteSpace(rawName) ? rawName : System.IO.Path.GetFileNameWithoutExtension(resolved);
-                                            resolvedItems.Add((resolved, displayName, id));
+                                            resolvedItems.Add((resolved, displayName, id, profile));
                                         }
                                     }
                                 }
@@ -951,9 +1051,9 @@ public partial class MainWindow : Window
                             try
                             {
                                 scheduler.ScriptQueue.Clear();
-                                foreach (var (p, n, id) in resolvedItems)
+                                foreach (var (p, n, id, profile) in resolvedItems)
                                 {
-                                    var vm = new Skua.Shared.Avalonia.ViewModels.ScriptItemViewModel(p) { Id = id };
+                                    var vm = new Skua.Shared.Avalonia.ViewModels.ScriptItemViewModel(p) { Id = id, OptionsProfile = profile };
                                     if (!string.IsNullOrEmpty(n)) vm.Name = n;
                                     scheduler.ScriptQueue.Add(vm);
                                 }
@@ -1025,46 +1125,7 @@ public partial class MainWindow : Window
         }
         else if (uMsg == 0x0400 + 452) // WM_SKUA_THROTTLE
         {
-            bool throttle = wParam.ToInt32() == 1;
-            var options = Ioc.Default.GetRequiredService<IScriptOption>();
-            if (!options.HeadlessMode)
-            {
-                var bot = Ioc.Default.GetRequiredService<IScriptInterface>();
-                try
-                {
-                    if (throttle)
-                    {
-                        if (_preThrottleFPS <= 0)
-                        {
-                            int currentFPS = bot.Flash?.GetGameObject<int>("stage.frameRate") ?? -1;
-                            if (currentFPS > 2)
-                                _preThrottleFPS = currentFPS;
-                            string? currentQuality = bot.Flash?.GetGameObject<string>("stage.quality");
-                            if (!string.IsNullOrEmpty(currentQuality))
-                                _preThrottleQuality = currentQuality;
-                        }
-
-                        bot.Flash?.SetGameObject("stage.frameRate", 2);
-                        bot.Flash?.SetGameObject("stage.quality", "LOW");
-                        Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
-                    }
-                    else
-                    {
-                        int currentFPS = bot.Flash?.GetGameObject<int>("stage.frameRate") ?? -1;
-                        int targetFPS = _preThrottleFPS > 2 ? _preThrottleFPS : (currentFPS > 2 ? currentFPS : options.SetFPS);
-                        string? targetQuality = _preThrottleQuality;
-                        
-                        _preThrottleFPS = -1;
-                        _preThrottleQuality = null;
-
-                        if (targetFPS > 0)
-                            bot.Flash?.SetGameObject("stage.frameRate", targetFPS);
-                        if (!string.IsNullOrEmpty(targetQuality))
-                            bot.Flash?.SetGameObject("stage.quality", targetQuality);
-                    }
-                }
-                catch { }
-            }
+            SetHiddenTab(wParam.ToInt32() == 1);
             return IntPtr.Zero;
         }
         else if (uMsg == WM_SKUA_OPEN_BANK)
@@ -1144,6 +1205,14 @@ public partial class MainWindow : Window
         
         return DefSubclassProc(hWnd, uMsg, wParam, lParam);
     }
+
+    // Writes this client's Script log as "<Script>-P<position>.txt" into the folder the host window asked for. The
+    // account name is left out on purpose so the exported logs can be shared.
+    // requestToken names the request file of this export (the host gives each export its own).
+    private static void SaveScriptLogForHost(int position, int requestToken) =>
+        Skua.Core.Services.ScriptLogExport.WriteLog(requestToken, position,
+            Ioc.Default.GetService<IScriptManager>()?.LoadedScript,
+            () => Ioc.Default.GetRequiredService<ILogService>().GetLogs(Skua.Core.Models.LogType.Script));
 
     // Avalonia's Position setter reads the new monitor's DPI into the window without raising ScalingChanged, so
     // the mouse can be mapped at one scale while layout and drawing use another (clicks land beside the buttons).

@@ -362,7 +362,25 @@ public class HotKeys
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, ref COPYDATASTRUCT lParam);
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, ref COPYDATASTRUCT lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    // These wait for the game, which answers on the window's thread: run there, they would freeze the window.
+    private static void RunInBackground(string name, Action action)
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                System.Diagnostics.Trace.WriteLine($"Hotkey {name} failed: {e.GetType().Name}: {e.Message}");
+            }
+        });
+    }
 
     private static void ExecuteOrForward(string actionName, Action localExecute)
     {
@@ -401,7 +419,7 @@ public class HotKeys
                 cds.dwData = (IntPtr)0x484B;
                 cds.cbData = (actionName.Length + 1) * 2;
                 cds.lpData = Marshal.StringToHGlobalUni(actionName);
-                SendMessage(childHwnd, 0x004A, IntPtr.Zero, ref cds);
+                SendMessageTimeout(childHwnd, 0x004A, IntPtr.Zero, ref cds, SMTO_ABORTIFHUNG, 2000, out _);
                 Marshal.FreeHGlobal(cds.lpData);
                 return;
             }
@@ -428,10 +446,10 @@ public class HotKeys
         _hotkeyRegistry["ToggleDisableFX"] = new RelayCommand(() => ExecuteOrForward("ToggleDisableFX", () => Ioc.Default.GetRequiredService<IScriptOption>().DisableFX ^= true));
         _hotkeyRegistry["ToggleMagnetise"] = new RelayCommand(() => ExecuteOrForward("ToggleMagnetise", () => Ioc.Default.GetRequiredService<IScriptOption>().Magnetise ^= true));
         _hotkeyRegistry["ToggleInfiniteRange"] = new RelayCommand(() => ExecuteOrForward("ToggleInfiniteRange", () => Ioc.Default.GetRequiredService<IScriptOption>().InfiniteRange ^= true));
-        _hotkeyRegistry["Logout"] = new RelayCommand(() => ExecuteOrForward("Logout", () => Ioc.Default.GetRequiredService<IScriptServers>().Logout()));
+        _hotkeyRegistry["Logout"] = new RelayCommand(() => ExecuteOrForward("Logout", () => RunInBackground("Logout", () => Ioc.Default.GetRequiredService<IScriptServers>().Logout())));
         _hotkeyRegistry["StopScript"] = new RelayCommand(() => ExecuteOrForward("StopScript", () => Ioc.Default.GetRequiredService<IScriptManager>().StopScript()));
         _hotkeyRegistry["TogglePauseScript"] = new RelayCommand(() => ExecuteOrForward("TogglePauseScript", TogglePauseScriptLocal));
-        _hotkeyRegistry["JumpToHome"] = new RelayCommand(() => ExecuteOrForward("JumpToHome", () => Ioc.Default.GetRequiredService<IScriptMap>().Join("home", "Enter", "Spawn")));
+        _hotkeyRegistry["JumpToHome"] = new RelayCommand(() => ExecuteOrForward("JumpToHome", () => RunInBackground("JumpToHome", () => Ioc.Default.GetRequiredService<IScriptMap>().Join("home", "Enter", "Spawn"))));
 
         // Army Control
         _hotkeyRegistry["ArmyStartScripts"] = new RelayCommand(() => ExecuteOrForward("ArmyStartScripts", () => BroadcastArmyMessage(0x0400 + 450, 99, 1)));

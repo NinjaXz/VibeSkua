@@ -36,8 +36,18 @@ public interface IScriptManager : IScriptStatus, INotifyPropertyChanged
     /// </summary>
     IScriptOptionContainer? Config { get; set; }
 
+    /// <summary>
+    /// Options storage the loaded script uses instead of its own (null = its own). Cleared when another script is
+    /// loaded, so set it after <see cref="SetLoadedScript"/>.
+    /// </summary>
     string? OverrideStorage { get; set; }
     bool SilentConfig { get; set; }
+
+    /// <summary>
+    /// The options storage the last run was started with (null for the script's own options). Unlike
+    /// <see cref="OverrideStorage"/>, it stays set after the run ends. A start that failed never shows up here.
+    /// </summary>
+    string? RunOverrideStorage { get; }
 
     /// <summary>
     /// Asynchronously starts the script and returns any exception that occurs during execution.
@@ -45,6 +55,19 @@ public interface IScriptManager : IScriptStatus, INotifyPropertyChanged
     /// <returns>A task that represents the asynchronous operation. The task result contains an exception if the script fails;
     /// otherwise, null if the script completes successfully.</returns>
     Task<Exception?> StartScript();
+
+    /// <summary>
+    /// Starts the loaded script with <see cref="OverrideStorage"/> when set, otherwise with the options profile the
+    /// account last chose for it. For starts that don't go through the Script Loader (e.g. remote control).
+    /// </summary>
+    Task<Exception?> StartScriptWithAccountOptions();
+
+    /// <summary>
+    /// Starts the loaded script again with the options its last run used, e.g. after a re-login. If another script has
+    /// been loaded or another account logged in since, resolves the options as
+    /// <see cref="StartScriptWithAccountOptions"/> does. Never shows the options window: these starts are unattended.
+    /// </summary>
+    Task<Exception?> StartScriptWithLastOptions();
 
     /// <summary>
     /// Compiles the specified source code and returns the resulting object representation.
@@ -60,7 +83,7 @@ public interface IScriptManager : IScriptStatus, INotifyPropertyChanged
     void LoadScriptConfig(object? script);
 
     /// <summary>
-    /// Sets the path of the currently loaded script.
+    /// Sets the path of the currently loaded script. Loading another script clears <see cref="OverrideStorage"/>.
     /// </summary>
     /// <param name="path">The file system path to the script to be marked as loaded. Cannot be null or empty.</param>
     void SetLoadedScript(string path);

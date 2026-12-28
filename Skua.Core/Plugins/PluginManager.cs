@@ -42,7 +42,12 @@ public class PluginManager : IPluginManager
             {
                 Exception? e = Load(f);
                 if (e is not null)
+                {
                     Trace.WriteLine($"Error while loading plugin '{f}': {e.Message}");
+                    // .NET refuses an assembly built for the other processor this way
+                    if (!Environment.Is64BitProcess && e.GetBaseException() is FileLoadException or BadImageFormatException)
+                        Trace.WriteLine($"'{Path.GetFileName(f)}' may be built for 64-bit only: it needs 64-bit clients (turn off Run Clients As 32-bit).");
+                }
             });
     }
 
