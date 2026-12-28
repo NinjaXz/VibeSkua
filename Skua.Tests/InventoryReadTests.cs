@@ -122,11 +122,12 @@ public class InventoryReadTests
     public void A_read_that_keeps_failing_gives_up_after_the_retries()
     {
         ItemsFlash flash = new() { Reads = new string?[] { null } };
-        (ScriptInventory inventory, _) = Inventory(flash);
+        (ScriptInventory inventory, ConcurrentQueue<string> debug) = Inventory(flash);
         try
         {
             Assert.Empty(inventory.Items);
             Assert.Equal(4, flash.ItemReads);
+            Assert.Single(debug, line => line.Contains("treating it as empty"));
         }
         finally
         {

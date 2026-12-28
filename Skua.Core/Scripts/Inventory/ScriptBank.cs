@@ -69,24 +69,27 @@ public partial class ScriptBank : IScriptBank
             List<InventoryItem>? items = ReadItems(out string? failure);
             for (int retry = 1; items is null && retry <= ItemsReadRetry.Retries; retry++)
             {
-                LogItemsReadFailure($"Bank read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
+                LogItemsReadFailure(ref _lastItemsFailureLog, $"Bank read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
                 ItemsReadRetry.Pause(Manager);
                 items = ReadItems(out failure);
             }
             if (items is null)
-                LogItemsReadFailure($"Bank read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
+                LogItemsReadFailure(ref _lastItemsGaveUpLog, $"Bank read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
             return items ?? new();
         }
     }
 
-    // At most one line every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    // At most one line of each kind every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    // Giving up has its own limit: it comes right after the "reading again" lines and tells a wrong empty list from a
+    // read that recovered.
     private long _lastItemsFailureLog;
+    private long _lastItemsGaveUpLog;
 
-    private void LogItemsReadFailure(string message)
+    private void LogItemsReadFailure(ref long lastLog, string message)
     {
         long now = Environment.TickCount64;
-        long last = Interlocked.Read(ref _lastItemsFailureLog);
-        if (now - last < 5000 || Interlocked.CompareExchange(ref _lastItemsFailureLog, now, last) != last)
+        long last = Interlocked.Read(ref lastLog);
+        if (now - last < 5000 || Interlocked.CompareExchange(ref lastLog, now, last) != last)
             return;
         _logger.DebugLog(message);
     }
@@ -114,7 +117,8 @@ public partial class ScriptBank : IScriptBank
             return items;
 
         // Nothing, or an empty list, came back: accept it only when the game confirms it holds no items. A count that
-        // can't be read is a failed read too, except for a bank that was not loaded this session (no items to read yet).
+        // can't be read is a failed read too, except for a bank that was not loaded this session (no items to read yet) or
+        // a player who is not logged in: a dropped connection leaves Loaded set until the next logout.
         int held;
         try
         {
@@ -128,7 +132,7 @@ public partial class ScriptBank : IScriptBank
         {
             held = -1;
         }
-        if (held == 0 || (held < 0 && !Loaded))
+        if (held == 0 || (held < 0 && (!Loaded || !Player.LoggedIn)))
             return items ?? new();
         failure = held > 0 ? "the game holds items but the read returned none" : "the read returned none and the item count could not be read";
         return null;

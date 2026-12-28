@@ -58,24 +58,27 @@ public partial class ScriptInventory : IScriptInventory
             List<InventoryItem>? items = ReadItems(out string? failure);
             for (int retry = 1; items is null && retry <= ItemsReadRetry.Retries; retry++)
             {
-                LogItemsReadFailure($"Inventory read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
+                LogItemsReadFailure(ref _lastItemsFailureLog, $"Inventory read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
                 ItemsReadRetry.Pause(Manager);
                 items = ReadItems(out failure);
             }
             if (items is null)
-                LogItemsReadFailure($"Inventory read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
+                LogItemsReadFailure(ref _lastItemsGaveUpLog, $"Inventory read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
             return items ?? new();
         }
     }
 
-    // At most one line every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    // At most one line of each kind every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    // Giving up has its own limit: it comes right after the "reading again" lines and tells a wrong empty list from a
+    // read that recovered.
     private long _lastItemsFailureLog;
+    private long _lastItemsGaveUpLog;
 
-    private void LogItemsReadFailure(string message)
+    private void LogItemsReadFailure(ref long lastLog, string message)
     {
         long now = Environment.TickCount64;
-        long last = Interlocked.Read(ref _lastItemsFailureLog);
-        if (now - last < 5000 || Interlocked.CompareExchange(ref _lastItemsFailureLog, now, last) != last)
+        long last = Interlocked.Read(ref lastLog);
+        if (now - last < 5000 || Interlocked.CompareExchange(ref lastLog, now, last) != last)
             return;
         Logger.DebugLog(message);
     }

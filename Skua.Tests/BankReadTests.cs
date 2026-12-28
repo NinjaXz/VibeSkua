@@ -53,13 +53,13 @@ public class BankReadTests
         public void Dispose() { }
     }
 
-    private static (ScriptBank Bank, ConcurrentQueue<string> DebugLog) Bank(BankFlash flash, IScriptManager? manager = null)
+    private static (ScriptBank Bank, ConcurrentQueue<string> DebugLog) Bank(BankFlash flash, IScriptManager? manager = null, bool loggedIn = true)
     {
         ConcurrentQueue<string> debug = new();
         ILogService logger = Stub.Of<ILogService>(s => s.Set("DebugLog", args => { debug.Enqueue((string)args![0]!); return null; }));
         ScriptBank bank = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptMap>()),
             new(() => Stub.Of<IScriptWait>()), new(() => Stub.Of<IScriptInventory>()), new(() => Stub.Of<IScriptOption>()),
-            new(() => manager ?? Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>()), logger);
+            new(() => manager ?? Stub.Of<IScriptManager>()), new(() => Stub.Of<IScriptPlayer>(s => s.Set("LoggedIn", _ => loggedIn))), logger);
         return (bank, debug);
     }
 
@@ -116,11 +116,13 @@ public class BankReadTests
     public void A_read_that_keeps_failing_gives_up_after_the_retries()
     {
         BankFlash flash = new() { Reads = new string?[] { null } };
-        (ScriptBank bank, _) = Bank(flash);
+        (ScriptBank bank, ConcurrentQueue<string> debug) = Bank(flash);
         try
         {
             Assert.Empty(bank.Items);
             Assert.Equal(4, flash.ItemReads);
+            // The line that tells a wrong empty list from a read that recovered.
+            Assert.Single(debug, line => line.Contains("treating it as empty"));
         }
         finally
         {
@@ -219,6 +221,25 @@ public class BankReadTests
             Assert.Null(error());
             Assert.True(flash.ItemReads > 1, "The failed read was not tried again.");
             Assert.True(watch.ElapsedMilliseconds < 150, $"The window thread waited {watch.ElapsedMilliseconds} ms.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(bank);
+        }
+    }
+
+    // Review of #85: a connection that drops without a logout message leaves Loaded set.
+    [Fact]
+    public void A_loaded_bank_is_not_read_again_after_the_connection_dropped()
+    {
+        BankFlash flash = new() { Reads = new string?[] { null }, GameItemCount = null };
+        (ScriptBank bank, ConcurrentQueue<string> debug) = Bank(flash, loggedIn: false);
+        bank.Loaded = true;
+        try
+        {
+            Assert.Empty(bank.Items);
+            Assert.Equal(1, flash.ItemReads);
+            Assert.Empty(debug);
         }
         finally
         {
