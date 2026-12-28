@@ -17,23 +17,27 @@ public class DropRefusalTests
         public readonly List<InventoryItem> Inventory = new();
         public readonly List<InventoryItem> Bank = new();
         public int FreeSlots = 10;
+        public int InventoryReads;
         public int BankReads;
+        public int TempReads;
+        public Action? OnBankRead;
         public readonly ConcurrentQueue<string> Packets = new();
     }
 
     private static ScriptDrop NewDrop(Game game)
     {
         IScriptInventory inventory = Stub.Of<IScriptInventory>(s => s
-            .Set("Items", _ => game.Inventory)
+            .Set("Items", _ => { Interlocked.Increment(ref game.InventoryReads); return game.Inventory; })
             .Set("FreeSlots", _ => game.FreeSlots)
             .Set("MiscFreeSlots", _ => 0)
             .Set("HasSpaceFor", _ => true));
-        IScriptBank bank = Stub.Of<IScriptBank>(s => s.Set("Items", _ => { game.BankReads++; return game.Bank; }));
+        IScriptBank bank = Stub.Of<IScriptBank>(s => s.Set("Items", _ => { Interlocked.Increment(ref game.BankReads); game.OnBankRead?.Invoke(); return game.Bank; }));
+        IScriptTempInv tempInv = Stub.Of<IScriptTempInv>(s => s.Set("Items", _ => { Interlocked.Increment(ref game.TempReads); return new List<ItemBase>(); }));
         IScriptSend send = Stub.Of<IScriptSend>(s => s.Set("Packet", a => { game.Packets.Enqueue((string)a![0]!); return null; }));
         return new ScriptDrop(
             new(() => Stub.Of<IFlashUtil>()), new(() => send), new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptWait>()),
             new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptPlayer>()), new(() => inventory),
-            new(() => bank), new(() => Stub.Of<IScriptTempInv>()));
+            new(() => bank), new(() => tempInv));
     }
 
     // Runs one pass the way the automatic loop does: refused drops are held back.
@@ -281,5 +285,86 @@ public class DropRefusalTests
 
         typeof(ScriptDrop).GetField("_refusalRetryAfter", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(drop, TimeSpan.Zero);
         Assert.Equal(1, LoopPass(drop, game));
+    });
+
+    // Starts a loop pass that stops inside its bank read, so its snapshot refresh is still going on. The returned
+    // action lets it finish and returns how many requests it sent.
+    private static Func<int> PauseARefresh(ScriptDrop drop, Game game)
+    {
+        ManualResetEventSlim reading = new(false), go = new(false);
+        game.OnBankRead = () => { reading.Set(); Assert.True(go.Wait(10000)); };
+        Task<int> pass = Task.Run(() => LoopPass(drop, game));
+        Assert.True(reading.Wait(10000), "The pass never read the bank.");
+        return () =>
+        {
+            game.OnBankRead = null;
+            go.Set();
+            return pass.GetAwaiter().GetResult();
+        };
+    }
+
+    // Second review of #82: with no snapshot yet, a caller that found another one reading it read every list as well.
+    [Fact]
+    public void A_check_during_the_first_snapshot_read_neither_reads_again_nor_resends() => Run((drop, game) =>
+    {
+        const int id = 910040;
+        game.Bank.Add(new InventoryItem { ID = id, Name = "Banked", Quantity = 1 });
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        ExpireHeld(drop);
+        (int inventory, int bank, int temp) = (game.InventoryReads, game.BankReads, game.TempReads);
+
+        Func<int> finish = PauseARefresh(drop, game);
+        // The quantity is unknown now. Read as 0 it would differ from the 1 held at the refusal, and be sent again.
+        Assert.Equal(0, LoopPass(drop, game));
+        Assert.Equal(0, finish());
+        Assert.Equal((1, 1, 1), (game.InventoryReads - inventory, game.BankReads - bank, game.TempReads - temp));
+
+        Assert.Equal(0, LoopPass(drop, game)); // uses the finished snapshot
+        Assert.Equal((1, 1, 1), (game.InventoryReads - inventory, game.BankReads - bank, game.TempReads - temp));
+    });
+
+    [Fact]
+    public void A_refusal_during_the_first_snapshot_read_takes_its_quantity_from_that_snapshot() => Run((drop, game) =>
+    {
+        const int other = 910041, id = 910042;
+        game.Bank.Add(new InventoryItem { ID = other, Name = "Banked", Quantity = 1 });
+        game.Bank.Add(new InventoryItem { ID = id, Name = "Banked too", Quantity = 1 });
+        Drop(other);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(other);
+        ExpireHeld(drop);
+
+        Func<int> finish = PauseARefresh(drop, game);
+        Drop(id);
+        drop.Pickup(id);
+        Refuse(id); // the quantity held is not known here
+        finish();
+
+        game.FreeSlots += 1; // held, so a freed slot is no reason to ask again
+        Assert.Equal(0, LoopPass(drop, game));
+        game.Bank.RemoveAll(i => i.ID == id);
+        ExpireHeld(drop);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
+
+    [Fact]
+    public void A_snapshot_read_that_fails_is_tried_again_by_the_next_check() => Run((drop, game) =>
+    {
+        const int id = 910043;
+        game.Bank.Add(new InventoryItem { ID = id, Name = "Banked", Quantity = 1 });
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        ExpireHeld(drop);
+
+        game.OnBankRead = () => throw new InvalidOperationException("Flash read failed");
+        Assert.ThrowsAny<Exception>(() => LoopPass(drop, game));
+        game.OnBankRead = null;
+
+        int reads = game.BankReads;
+        Assert.Equal(0, LoopPass(drop, game));
+        Assert.Equal(1, game.BankReads - reads);
     });
 }

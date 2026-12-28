@@ -82,7 +82,8 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     public IEnumerable<int> ToPickupIDs => _toPickupIDs.Items;
     // Refused drop IDs, with the free slots and the quantity held (inventory + bank + temp) at the time of the refusal.
     private readonly ConcurrentDictionary<int, Refusal> _refusedIDs = new();
-    private readonly record struct Refusal(int Bag, int Misc, int Held, long At);
+    // Held is null while the quantity is unknown: another caller was reading the first snapshot when the refusal arrived.
+    private readonly record struct Refusal(int Bag, int Misc, int? Held, long At);
     // A refused drop is asked for again after this long even if nothing changed, in case the server refused it for a
     // reason not seen here (a stack that isn't full). Not readonly: the tests shorten it.
     private TimeSpan _refusalRetryAfter = TimeSpan.FromMinutes(1);
@@ -132,9 +133,20 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     // the held quantity moves (used, sold; unbanking keeps the total). Not held: the bag was full, so a freed slot is worth a retry.
     private bool CanRetry(int id, Refusal refused)
     {
-        if (Stopwatch.GetElapsedTime(refused.At) >= _refusalRetryAfter || Held(id) != refused.Held)
+        if (Stopwatch.GetElapsedTime(refused.At) >= _refusalRetryAfter)
             return true;
-        if (refused.Held > 0)
+        // Not known yet: decide on a later pass. Taken as 0, it would look like a change and send the request again.
+        if (Held(id) is not { } held)
+            return false;
+        if (refused.Held is not { } heldThen)
+        {
+            // The first quantity known after the refusal stands for the one held at the refusal.
+            _refusedIDs.TryUpdate(id, refused with { Held = held }, refused);
+            heldThen = held;
+        }
+        if (held != heldThen)
+            return true;
+        if (heldThen > 0)
             return false;
         (int bag, int misc) = FreeSlots();
         return bag > refused.Bag || misc > refused.Misc;
@@ -157,12 +169,14 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     // 1 while a caller reads a new snapshot: the drop loop and a pickup reply may both find it expired.
     private int _heldRefreshing;
 
-    private int Held(int id)
+    // Null when there is no snapshot yet and another caller is reading the first one. If that read fails, the old
+    // snapshot (if any) stays, expired, and the next caller reads again.
+    private int? Held(int id)
     {
         HeldSnapshot? snapshot = _held;
         if (snapshot is null || Stopwatch.GetElapsedTime(snapshot.Taken) > HeldSnapshotAge)
         {
-            // One caller reads; another one meanwhile uses the expired snapshot, and reads only if there is none yet.
+            // One caller reads; another one meanwhile uses the expired snapshot and never reads the lists itself.
             if (Interlocked.CompareExchange(ref _heldRefreshing, 1, 0) == 0)
             {
                 try
@@ -174,12 +188,8 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
                     Volatile.Write(ref _heldRefreshing, 0);
                 }
             }
-            else
-            {
-                snapshot ??= TakeHeldSnapshot();
-            }
         }
-        return snapshot.Quantities.GetValueOrDefault(id);
+        return snapshot?.Quantities.GetValueOrDefault(id);
     }
 
     // Counts a pickup in the snapshot instead of reading every list again: while farming, a drop is accepted on almost
