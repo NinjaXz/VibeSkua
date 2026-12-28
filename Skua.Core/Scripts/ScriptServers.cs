@@ -157,14 +157,6 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         return Player.Playing;
     }
 
-    [MethodCallBinding("connectToServer", RunMethodPost = true)]
-    private bool _connectToServer(string server)
-    {
-        IsIntentionalLogout = false;
-        Wait.ForTrue(() => !Manager.ShouldExit && Player.Playing && Flash.IsWorldLoaded, Options.LoginTimeout / 100);
-        return Player.Playing;
-    }
-
     [ObjectBinding("sfc.isConnected", RequireNotNull = "sfc", Default = "false")]
     private bool _isConnected;
 
@@ -518,7 +510,8 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             int port = server.Port > 0 ? server.Port : 5588;
             try { Flash.Call("loadPolicyFile", server.IP, port); } catch { }
             try { Flash.Call("killLoginModals"); } catch { }
-            ConnectToServer(JsonConvert.SerializeObject(server));
+            // Only sent here: WaitForGameEntry does the waiting, so a logout can end it.
+            Flash.Call<bool>("connectToServer", JsonConvert.SerializeObject(server));
 
             bool connected = WaitForGameEntry(stop).GetAwaiter().GetResult();
             stop.ThrowIfCancellationRequested();

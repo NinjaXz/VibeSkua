@@ -352,4 +352,52 @@ public class SessionTests
         Assert.True(autoRelogin);
         Assert.False(servers.IsReloginInProgress);
     }
+
+    // The relogin sent the connection and waits to enter the game when the user logs out. It kept its claim until the
+    // login timeout ended, so a Login All in between skipped the account as already logging in.
+    [Fact]
+    public async Task A_logout_while_connecting_ends_the_relogin_at_once()
+    {
+        List<Server> list = new() { new() { Name = "Twilly", IP = "127.0.0.1", Port = 5588, Online = true, MaxPlayers = 100 } };
+        using SemaphoreSlim connecting = new(0);
+        IScriptOption options = Stub.Of<IScriptOption>(s => s
+            .Set("AutoRelogin", _ => true).Set("ReloginServer", _ => "Twilly").Set("ReloginTries", _ => 5).Set("LoginTimeout", _ => 30000));
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("IsNull", _ => false)
+            .Set("Call", args =>
+            {
+                if (args![0] is not "connectToServer")
+                    return null;
+                connecting.Release();
+                return true;
+            })
+            .Set("GetGameObject", args => args![0] switch
+            {
+                "serialCmd.servers" => list,
+                "mcLogin.visible" => true,
+                "mcLogin.sl.iList.numChildren" => 1,
+                _ => args.Length > 1 ? args[1] : null
+            })
+            .Set("GetGameObjectStatic", args => args is { Length: > 1 } ? args[1] : null));
+        // Waits as the real one does: until the condition holds or the tries run out.
+        IScriptWait wait = Stub.Of<IScriptWait>(s => s.Set("ForTrue", args =>
+        {
+            Func<bool> done = (Func<bool>)args![0]!;
+            for (int tries = args.OfType<int>().First(); !done() && tries > 0; tries--)
+                Thread.Sleep(20);
+            return done();
+        }));
+        ScriptServers servers = new(new(() => flash), new(() => Stub.Of<IScriptPlayer>()), new(() => wait),
+            new(() => options), new(() => Stub.Of<IScriptBotStats>()), new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<ILogService>()));
+        typeof(ScriptServers).GetField("_cachedServers", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(servers, list);
+
+        Task<bool> relogin = Task.Run(() => servers.Relogin("Twilly"));
+        Assert.True(await connecting.WaitAsync(TimeSpan.FromSeconds(10)), "The relogin never connected.");
+        servers.Logout();
+
+        Assert.True(await Task.WhenAny(relogin, Task.Delay(2000)) == relogin, "The relogin still waits after the logout.");
+        Assert.False(await relogin);
+        Assert.False(servers.IsReloginInProgress); // a Login All right after is not skipped
+        Assert.True(servers.IsIntentionalLogout);
+    }
 }
