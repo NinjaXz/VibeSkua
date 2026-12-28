@@ -45,7 +45,7 @@ public class SessionTests
         Task login = commands.RunLogin(() => { loginRunning.Set(); Thread.Sleep(500); });
         loginRunning.Wait(2000);
         Task logout = commands.RunLogout(() => { });
-        Assert.True(logout.Wait(200), "The logout waited for the login.");
+        Assert.True(await Task.WhenAny(logout, Task.Delay(200)) == logout, "The logout waited for the login.");
         Assert.False(login.IsCompleted);
         await login;
     }
@@ -152,6 +152,50 @@ public class SessionTests
         Assert.Equal(0, logouts.Count);
         Assert.Equal(1, (int)loops.GetValue(servers)!); // the running login keeps its claim
         Assert.Contains("[Relogin] Another login is already running; not starting a relogin.", log);
+    }
+
+    // Review of #87: the first entry fails, the retry logs in again, and then the user logs out (Army Logout All).
+    [Fact]
+    public async Task A_logout_during_the_relogin_retry_stops_it()
+    {
+        List<string> log = new();
+        bool autoRelogin = true;
+        int logins = 0;
+        List<Server> list = new() { new() { Name = "Twilly", IP = "127.0.0.1", Port = 5588, Online = true, MaxPlayers = 100 } };
+        using SemaphoreSlim retried = new(0);
+        IScriptOption options = Stub.Of<IScriptOption>(s => s
+            .Set("AutoRelogin", _ => autoRelogin).Set("set_AutoRelogin", args => { autoRelogin = (bool)args![0]!; return null; })
+            .Set("ReloginServer", _ => "Twilly").Set("ReloginTries", _ => 5).Set("ReloginTryDelay", _ => 100).Set("LoginTimeout", _ => 5000));
+        // A login screen with a server list; every game entry is refused.
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("IsNull", _ => false)
+            .Set("CallGameFunction", args => { if (args![0] is "login" && Interlocked.Increment(ref logins) >= 2) retried.Release(); return null; })
+            .Set("GetGameObject", args => args![0] switch
+            {
+                "serialCmd.servers" => list,
+                "mcLogin.visible" => true,
+                "mcLogin.sl.iList.numChildren" => 1,
+                "mcConnDetail.txtDetail.text" => "Connection lost",
+                _ => args.Length > 1 ? args[1] : null
+            })
+            .Set("GetGameObjectStatic", args => args is { Length: > 1 } ? args[1] : null));
+        ScriptServers servers = new(new(() => flash), new(() => Stub.Of<IScriptPlayer>()), new(() => Stub.Of<IScriptWait>()),
+            new(() => options), new(() => Stub.Of<IScriptBotStats>()), new(() => Stub.Of<IScriptManager>()),
+            new(() => Stub.Of<ILogService>(s => s.Set("ScriptLog", args => { lock (log) log.Add((string)args![0]!); return null; }))));
+        typeof(ScriptServers).GetField("_cachedServers", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(servers, list);
+
+        Task<bool> relogin = Task.Run(() => servers.Relogin("Twilly"));
+        string Log() { lock (log) return string.Join("\n", log); }
+        Assert.True(await retried.WaitAsync(TimeSpan.FromSeconds(20)), $"The retry never logged in:\n{Log()}");
+        servers.Logout();
+        int loginsAtLogout = Volatile.Read(ref logins);
+
+        Assert.True(await Task.WhenAny(relogin, Task.Delay(3000)) == relogin, $"The relogin went on after the logout:\n{Log()}");
+        Assert.False(await relogin);
+        Assert.Equal(loginsAtLogout, Volatile.Read(ref logins));
+        Assert.True(servers.IsIntentionalLogout); // auto relogin stays away
+        Assert.True(autoRelogin); // the user's setting is given back
+        Assert.False(servers.IsReloginInProgress);
     }
 
     // Read live after a logout: every game check was false except sfc.myUserName, which SmartFox keeps, so Login All

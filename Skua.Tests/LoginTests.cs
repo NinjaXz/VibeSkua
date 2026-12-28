@@ -27,6 +27,8 @@ public class LoginTests
     [InlineData(4, 5, false, false)]
     [InlineData(1, 5, true, true)]
     [InlineData(2, 5, true, false)]
+    [InlineData(3, 50, false, true)]
+    [InlineData(4, 50, false, false)] // many tries: a dead server is left after four
     [InlineData(1, 2, false, true)]
     [InlineData(2, 2, false, false)]
     [InlineData(0, 1, false, true)]

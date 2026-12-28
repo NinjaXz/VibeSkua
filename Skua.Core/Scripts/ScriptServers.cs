@@ -85,6 +85,8 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     // after Logout() starts; it leaves the flag alone for this long after the call.
     private const int LogoutSettleMs = 5000;
     private long _logoutStartedAt = long.MinValue / 2;
+    // Cancelled by Logout() while Relogin(string) runs. Never disposed: a logout may cancel it just as the relogin ends.
+    private CancellationTokenSource? _reloginStop;
     public bool IsLogoutInProgress => Environment.TickCount64 - Interlocked.Read(ref _logoutStartedAt) < LogoutSettleMs;
 
     public void Logout()
@@ -93,6 +95,9 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         // Flag first: the game's logout() sends our own "%xt%zm%cmd%1%logout%", which the packet handler sees mid-call.
         // Unflagged it reads as a kick and starts auto relogin, whose first step stops the running script.
         IsIntentionalLogout = true;
+        // A running Relogin clears that flag at each attempt, so it is stopped by its token. Async: the relogin must not
+        // go on inside this call.
+        _ = Volatile.Read(ref _reloginStop)?.CancelAsync();
         Flash.CallGameFunction("logout");
         StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
         DisconnectToLogin();
@@ -491,10 +496,13 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             ReloginLog("Another login is already running; not starting a relogin.");
             return false;
         }
-        bool autoRelogSwitch = Options.AutoRelogin;
-        Options.AutoRelogin = false;
+        CancellationTokenSource stop = new();
+        bool? autoRelogSwitch = null;
         try
         {
+            Volatile.Write(ref _reloginStop, stop);
+            autoRelogSwitch = Options.AutoRelogin;
+            Options.AutoRelogin = false;
             ReloginLog($"Relogging on server {server.Name} [{server.PlayerCount}/{server.MaxPlayers}].");
             StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
             StrongReferenceMessenger.Default.Send<LogoutMessage, int>((int)MessageChannels.GameEvents);
@@ -507,34 +515,48 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
                 Login(Player.Username, Player.Password);
 
             ReloginLog($"Waiting for server list screen before connecting to {server.Name}...");
-            if (!WaitForServerListReady(CancellationToken.None).GetAwaiter().GetResult())
+            if (!WaitForServerListReady(stop.Token).GetAwaiter().GetResult())
             {
                 ReloginLog($"Authentication timed out or froze while connecting to {server.Name}.");
                 return false;
             }
 
             Thread.Sleep(100);
+            stop.Token.ThrowIfCancellationRequested();
             int port = server.Port > 0 ? server.Port : 5588;
             try { Flash.Call("loadPolicyFile", server.IP, port); } catch { }
             try { Flash.Call("killLoginModals"); } catch { }
             ConnectToServer(JsonConvert.SerializeObject(server));
 
-            bool connected = WaitForGameEntry(CancellationToken.None).GetAwaiter().GetResult();
+            bool connected = WaitForGameEntry(stop.Token).GetAwaiter().GetResult();
+            stop.Token.ThrowIfCancellationRequested();
             if (!connected && !IsIntentionalLogout && !Manager.ShouldExit)
             {
                 // The game server often refuses an account whose previous session just ended
                 ReloginLog($"Could not enter {server.Name} yet; trying again.");
                 DisconnectForRelogin();
-                using CancellationTokenSource retryLimit = new(_reloginRetryLimit);
+                using CancellationTokenSource retryLimit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                retryLimit.CancelAfter(_reloginRetryLimit);
                 connected = Task.Run(() => EnsureLogin(server.Name, retryLimit.Token)).GetAwaiter().GetResult();
+                stop.Token.ThrowIfCancellationRequested();
             }
             ReloginLog(connected ? $"Relogin successful on {server.Name}." : $"Relogin failed on {server.Name}.");
             return connected;
         }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            ReloginLog("Logged out during the relogin; not logging in again.");
+            return false;
+        }
         finally
         {
+            Volatile.Write(ref _reloginStop, null);
+            // The attempts cleared the flag; without it auto relogin would undo the logout.
+            if (stop.IsCancellationRequested)
+                IsIntentionalLogout = true;
             Interlocked.Decrement(ref _loginLoops);
-            Options.AutoRelogin = autoRelogSwitch;
+            if (autoRelogSwitch is { } autoRelogin)
+                Options.AutoRelogin = autoRelogin;
         }
     }
 
@@ -882,15 +904,18 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     private static readonly TimeSpan _worldLoadLimit = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan _reloginRetryLimit = TimeSpan.FromMinutes(2);
 
+    // More tries on a server that is listed as online but dead would only keep the account out of the game.
+    private const int MaxPreferredFailures = 4;
+
     /// <summary>
     /// Whether Relogin Fallback tries the preferred server again after <paramref name="failuresOnPreferred"/> failed
     /// logins on it. A connection that never came up ("Connecting to game server...") is usually the server being busy
-    /// for a moment: it keeps the preferred server for every try but the last. On 2026-12-17 three of seven Army accounts
+    /// for a moment: it keeps the preferred server for up to four tries, but never for the last one. On 2026-12-17 three of seven Army accounts
     /// left Twilly for Twig after two such failures, and the Army could not reach them. A connection that came up but
     /// never loaded the game keeps the old limit of two tries.
     /// </summary>
     public static bool KeepPreferredServer(int failuresOnPreferred, int reloginTries, bool connected)
-        => failuresOnPreferred < (connected ? 2 : Math.Max(2, reloginTries - 1));
+        => failuresOnPreferred < (connected ? 2 : Math.Clamp(reloginTries - 1, 2, MaxPreferredFailures));
 
     /// <summary>
     /// Whether a login that has taken <paramref name="elapsed"/> may go on. Without a connection to the game server
