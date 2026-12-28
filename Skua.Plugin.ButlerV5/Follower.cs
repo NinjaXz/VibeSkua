@@ -66,6 +66,7 @@ public class Follower
 {
     private const int LoopDelayMs = 250;
     private const int JumpMinIntervalMs = 500;
+    private const int NoRoomNumberGraceMs = 2000;
     private const string ParkMap = "whitemap-100000";
 
     private readonly IScriptInterface _bot;
@@ -113,6 +114,7 @@ public class Follower
     private bool _suspended;
     private bool _wasLoggedIn;
     private bool? _lastWithMaster;
+    private DateTime _noRoomNumberSince = DateTime.MinValue;  // loaded map whose name has no room number
     private volatile bool _parked;
 
     private volatile bool _lockedZone;
@@ -167,6 +169,7 @@ public class Follower
         _suspended = false;
         _parked = false;
         _lastWithMaster = null;
+        _noRoomNumberSince = DateTime.MinValue;
         _lastPreApplyMap = null;
         _lastRescueMap = null;
         _rescueRounds = 0;
@@ -459,21 +462,40 @@ public class Follower
                     continue;
                 }
 
-                // "Am I in the master's room?" - compare our own room title with the
-                // master's map-room from their file. Both come from the same game UI
-                // source, so this is an exact match. PlayerExists is NOT used for this:
+                // "Am I in the master's room?" - compare our own map-room with the
+                // master's from their file. Both come from the game's area name, so
+                // this is an exact match. PlayerExists is NOT used for this:
                 // testing showed it flapping false while standing next to the master.
                 string myRoom = GetMyMapRoom();
-                if (string.IsNullOrEmpty(myRoom))
+                string myMapName = _bot.Map?.Name ?? "";
+                if (!string.IsNullOrEmpty(myRoom))
+                {
+                    _noRoomNumberSince = DateTime.MinValue;
+                }
+                else
                 {
                     // Own map still loading/transitioning - try again shortly.
-                    Wait(token, LoopDelayMs);
-                    continue;
+                    if (!IsMapSettled())
+                    {
+                        _noRoomNumberSince = DateTime.MinValue;
+                        Wait(token, LoopDelayMs);
+                        continue;
+                    }
+
+                    // Loaded, but the area name has no number: CoreBots reloads the house
+                    // as plain "house" when a script stops there. That never gets a number,
+                    // so waiting for one would strand us here - travel to the master.
+                    if (_noRoomNumberSince == DateTime.MinValue)
+                        _noRoomNumberSince = DateTime.UtcNow;
+                    if ((DateTime.UtcNow - _noRoomNumberSince).TotalMilliseconds < NoRoomNumberGraceMs)
+                    {
+                        Wait(token, LoopDelayMs);
+                        continue;
+                    }
                 }
 
                 // Re-apply quest access whenever we land on a new map (beats entry gates).
                 // "Unlock all" re-maxes; otherwise the per-map bypass runs.
-                string myMapName = _bot.Map?.Name ?? "";
                 if ((_settings.UnlockAllQuests() || _settings.QuestBypasses()) &&
                     !string.Equals(myMapName, _lastBypassMap, StringComparison.OrdinalIgnoreCase))
                 {
@@ -484,11 +506,16 @@ public class Follower
                         QuestBypass.ApplyForMap(_bot, myMapName);
                 }
 
-                bool sameRoom = string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase);
+                // Without both room numbers the names can't tell two rooms of one map apart
+                // (every such house is just "house"), so go by whether the master is here.
+                bool sameRoom = myRoom.Length > 0 && m.Room.Length > 0
+                    ? string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(myMapName, m.Map, StringComparison.OrdinalIgnoreCase) &&
+                      _bot.Map!.TryGetPlayer(master, out _);
                 if (sameRoom != _lastWithMaster)
                 {
                     _lastWithMaster = sameRoom;
-                    DebugLog.Log("Follower", $"room check: mine={myRoom} master={m.MapWithRoom} -> sameRoom={sameRoom}");
+                    DebugLog.Log("Follower", $"room check: mine={(myRoom.Length > 0 ? myRoom : $"{myMapName} (no room number)")} master={m.MapWithRoom} -> sameRoom={sameRoom}");
                 }
 
                 if (sameRoom)
@@ -1588,6 +1615,14 @@ public class Follower
                     if (currentRoom.StartsWith("house-", StringComparison.OrdinalIgnoreCase) &&
                         !currentRoom.Equals(roomBefore, StringComparison.OrdinalIgnoreCase))
                     {
+                        // No recorded instance to compare with; the follow loop checks
+                        // whether the master is here.
+                        if (m.Room.Length == 0)
+                        {
+                            DebugLog.Log("Follower", $"house join reached {currentRoom} (master's room number unknown)");
+                            return true;
+                        }
+
                         // We entered the master's own house but not their recorded
                         // instance. They may be visiting another player's house.
                         _blockedRoom = m.MapWithRoom;
@@ -1811,32 +1846,35 @@ public class Follower
 
     /// <summary>
     /// Our own "map-room" in the same format the broadcaster writes (name lowercased,
-    /// room parsed from the game UI's room title). Empty while the map is loading.
+    /// room parsed from the game's area name). Empty while the map is loading, or when
+    /// the area name has no room number.
     /// </summary>
     private string GetMyMapRoom()
     {
         try
         {
-            if (_bot.Map?.Loaded != true)
+            if (!IsMapSettled())
                 return "";
 
-            string name = _bot.Map.Name?.ToLowerInvariant() ?? "";
-            if (string.IsNullOrEmpty(name) || name == "-1")
-                return "";
-
-            string fullName = _bot.Map.FullName ?? "";
-            int dash = fullName.LastIndexOf('-');
-            if (dash > 0 && dash < fullName.Length - 1)
-            {
-                string room = fullName[(dash + 1)..];
-                if (room.All(char.IsDigit))
-                    return $"{name}-{room}";
-            }
-            return "";
+            string room = RoomName.NumberOf(_bot.Flash.GetGameObject("world.strAreaName"));
+            return room.Length > 0 ? $"{_bot.Map!.Name.ToLowerInvariant()}-{room}" : "";
         }
         catch
         {
             return "";
+        }
+    }
+
+    /// <summary>The map is loaded and has a real name, not a mid-transition one.</summary>
+    private bool IsMapSettled()
+    {
+        try
+        {
+            return _bot.Map?.Loaded == true && !string.IsNullOrEmpty(_bot.Map.Name) && _bot.Map.Name != "-1";
+        }
+        catch
+        {
+            return false;
         }
     }
 
