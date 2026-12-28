@@ -199,25 +199,12 @@ public partial class ScriptOption : ObservableRecipient, IScriptOption, IOptionD
     [ObservableProperty]
     private bool _watchdogDiscordAlerts = true;
 
+    // Frame rate, quality and sound are limited by the client window (Skua.Core.Utils.ClientLimits), which saves the
+    // account's own settings and gives them back when headless mode ends.
     partial void OnHeadlessModeChanged(bool value)
     {
-        try
-        {
-            if (value)
-            {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 2);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "LOW");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 0);
-                Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
-            }
-            else
-            {
-                _lazyFlash.Value.Call("setGameObject", "stage.frameRate", 30);
-                _lazyFlash.Value.Call("setGameObject", "stage.quality", "HIGH");
-                _lazyFlash.Value.Call("setGameObject", "world.rootClass.mixer.soundTransform.volume", 1);
-            }
-        }
-        catch { }
+        if (value)
+            Skua.Core.Utils.MemoryUtils.TrimWorkingSet();
     }
 
     private bool _streamerMode;
