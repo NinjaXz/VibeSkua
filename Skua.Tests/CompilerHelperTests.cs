@@ -61,7 +61,8 @@ public class CompilerHelperTests : IAsyncLifetime
         int helperResults = CompilerWorker.HelperResults;
 
         StringBuilder methods = new();
-        for (int m = 0; m < 3000; m++)
+        // Large, so a helper that is already warm cannot answer before it is stopped.
+        for (int m = 0; m < 20000; m++)
             methods.Append($"public int M{m}(int x) => x * {m} + {m};\n");
         Stopwatch watch = Stopwatch.StartNew();
         Task<Type?> compile = Task.Run(() => Ioc.Default.GetRequiredService<Compiler>()

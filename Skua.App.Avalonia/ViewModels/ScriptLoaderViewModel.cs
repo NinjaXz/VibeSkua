@@ -175,7 +175,13 @@ public partial class ScriptLoaderViewModel : BotControlViewModelBase
         }
         LogOptionsForStart(profileStorage, launcherStorage);
         Exception? ex = await start;
-        if (ex is not null)
+        if (ex is OperationCanceledException)
+        {
+            // Stopped while it was compiling: what the user asked for, not an error.
+            ScriptStatus = "[Stopped]";
+            ToggleScriptEnabled = true;
+        }
+        else if (ex is not null)
         {
             // Also in the Script log: a start the Manager launched has no one watching the dialog.
             Ioc.Default.GetService<ILogService>()?.ScriptLog($"[Start] Error while starting script: {ex.Message}");
