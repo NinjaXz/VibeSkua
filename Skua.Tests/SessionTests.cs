@@ -31,10 +31,110 @@ public class SessionTests
         ConcurrentQueue<string> order = new();
         _ = commands.RunLogout(() => { Thread.Sleep(200); order.Enqueue("logout"); });
         Task change = commands.RunLogin(() => order.Enqueue("change server"));
-        _ = commands.RunLogout(() => order.Enqueue("second logout")); // sent after: runs at once, it may stop a hung login
-        await change;
-        await Task.Delay(50);
-        Assert.Equal(["second logout", "logout", "change server"], order);
+        Task second = commands.RunLogout(() => order.Enqueue("second logout")); // sent after: waits for the logout, not for the change
+        await Task.WhenAll(change, second);
+        Assert.Equal("logout", order.First());
+        Assert.Equal(["change server", "logout", "second logout"], order.Order());
+    }
+
+    // Second review of #87: a login waited only for the last logout sent, and a slower one before it could end the new session.
+    [Fact]
+    public async Task A_login_waits_for_every_logout_sent_before_it_and_they_run_in_order()
+    {
+        SessionCommands commands = new();
+        ConcurrentQueue<string> order = new();
+        using ManualResetEventSlim firstRunning = new(false), finishFirst = new(false), secondRunning = new(false), finishSecond = new(false);
+        _ = commands.RunLogout(() => { firstRunning.Set(); finishFirst.Wait(10000); order.Enqueue("first"); });
+        _ = commands.RunLogout(() => { secondRunning.Set(); finishSecond.Wait(10000); order.Enqueue("second"); });
+        Task login = commands.RunLogin(() => order.Enqueue("login"));
+
+        Assert.True(firstRunning.Wait(10000));
+        Assert.False(secondRunning.Wait(200), "The second logout ran beside the first.");
+        Assert.False(login.IsCompleted);
+        finishFirst.Set();
+        Assert.True(secondRunning.Wait(10000));
+        Assert.False(await Task.WhenAny(login, Task.Delay(200)) == login, "The login did not wait for the second logout.");
+        finishSecond.Set();
+        await login;
+        Assert.Equal(["first", "second", "login"], order);
+    }
+
+    [Fact]
+    public async Task A_failed_logout_holds_back_neither_the_next_logout_nor_the_login()
+    {
+        SessionCommands commands = new();
+        ConcurrentQueue<string> order = new();
+        Task failed = commands.RunLogout(() => { order.Enqueue("failed"); throw new InvalidOperationException("logout"); });
+        Task second = commands.RunLogout(() => order.Enqueue("second"));
+        await commands.RunLogin(() => order.Enqueue("login")).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(["failed", "second", "login"], order);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failed);
+        await second;
+    }
+
+    [Fact]
+    public async Task Logouts_sent_from_several_threads_run_one_at_a_time_in_the_order_sent()
+    {
+        SessionCommands commands = new();
+        ConcurrentQueue<int> ran = new();
+        List<int> sent = new();
+        int running = 0, overlaps = 0;
+        List<Task> logouts = new();
+        Parallel.For(0, 50, i =>
+        {
+            lock (sent) // the order in which the calls are accepted
+            {
+                sent.Add(i);
+                logouts.Add(commands.RunLogout(() =>
+                {
+                    if (Interlocked.Increment(ref running) > 1)
+                        Interlocked.Increment(ref overlaps);
+                    ran.Enqueue(i);
+                    Thread.Yield();
+                    Interlocked.Decrement(ref running);
+                }));
+            }
+        });
+        await Task.WhenAll(logouts);
+        Assert.Equal(sent, ran);
+        Assert.Equal(0, overlaps);
+    }
+
+    // Second review of #87: a logout after the relogin was asked for, but before there was a token to cancel, was lost.
+    // It comes here while the relogin reads the server list, before it claims the login.
+    [Theory]
+    [InlineData("name")]
+    [InlineData("server")]
+    public void A_logout_before_the_relogin_can_be_cancelled_still_stops_it(string kind)
+    {
+        bool autoRelogin = true, sent = false;
+        int logins = 0;
+        ScriptServers? servers = null;
+        List<Server> list = new() { new() { Name = "Twilly", IP = "127.0.0.1", Port = 5588, Online = true, MaxPlayers = 100 } };
+        IScriptOption options = Stub.Of<IScriptOption>(s => s.Set("ReloginServer", _ =>
+            {
+                if (!sent)
+                {
+                    sent = true;
+                    servers!.Logout();
+                }
+                return "Twilly";
+            })
+            .Set("AutoRelogin", _ => autoRelogin).Set("set_AutoRelogin", args => { autoRelogin = (bool)args![0]!; return null; }));
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("CallGameFunction", args => { if (args![0] is "login") logins++; return null; })
+            .Set("GetGameObject", args => args![0] is "serialCmd.servers" ? list : args.Length > 1 ? args[1] : null)
+            .Set("GetGameObjectStatic", args => args is { Length: > 1 } ? args[1] : null));
+        servers = new(new(() => flash), new(() => Stub.Of<IScriptPlayer>()), new(() => Stub.Of<IScriptWait>()),
+            new(() => options), new(() => Stub.Of<IScriptBotStats>()), new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<ILogService>()));
+        typeof(ScriptServers).GetField("_cachedServers", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(servers, list);
+
+        Assert.False(kind == "name" ? servers.Relogin("Nowhere") : servers.Relogin());
+        Assert.True(sent, "The logout was never sent.");
+        Assert.Equal(0, logins);
+        Assert.True(servers.IsIntentionalLogout);
+        Assert.True(autoRelogin);
+        Assert.False(servers.IsReloginInProgress);
     }
 
     [Fact]

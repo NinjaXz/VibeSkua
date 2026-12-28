@@ -1,21 +1,39 @@
+using System.Diagnostics;
 using Skua.Core.Interfaces;
 
 namespace Skua.Core.Utils;
 
 /// <summary>
 /// The login, logout and server-change requests a client window receives (Login All, Army Control, the scheduler, the
-/// per-tab login). They run off the window thread; a login waits for the logouts sent before it.
+/// per-tab login). They run off the window thread: logouts one after another, and a login after the logouts sent before it.
 /// </summary>
 public sealed class SessionCommands
 {
     private readonly object _logoutLock = new();
+    // The end of the logout chain: done only when every logout sent so far is. Logins are never part of it.
     private Task _lastLogout = Task.CompletedTask;
 
-    /// <summary>Logs out off the window thread, at once: it may be what stops a login that hangs.</summary>
+    /// <summary>
+    /// Logs out off the window thread, after the logouts sent before it, failed or not. It never waits for a login: it
+    /// may be what stops one that hangs.
+    /// </summary>
     public Task RunLogout(Action logout)
     {
         lock (_logoutLock)
-            return _lastLogout = Task.Run(logout);
+            return _lastLogout = _lastLogout.ContinueWith(_ => RunLogged(logout), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    private static void RunLogged(Action logout)
+    {
+        try
+        {
+            logout();
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"Logout failed: {e.GetType().Name}: {e.Message}");
+            throw;
+        }
     }
 
     /// <summary>

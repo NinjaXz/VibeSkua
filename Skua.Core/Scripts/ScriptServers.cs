@@ -87,6 +87,9 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     private long _logoutStartedAt = long.MinValue / 2;
     // Cancelled by Logout() while a relogin runs. Never disposed: a logout may cancel it just as the relogin ends.
     private CancellationTokenSource? _reloginStop;
+    // Counts the calls to Logout(): one that comes after a relogin was asked for, but before it published _reloginStop,
+    // had nothing to cancel, and the relogin finds it here.
+    private int _logouts;
     public bool IsLogoutInProgress => Environment.TickCount64 - Interlocked.Read(ref _logoutStartedAt) < LogoutSettleMs;
 
     public void Logout()
@@ -96,7 +99,8 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         // Unflagged it reads as a kick and starts auto relogin, whose first step stops the running script.
         IsIntentionalLogout = true;
         // A running Relogin clears that flag at each attempt, so it is stopped by its token. Async: the relogin must not
-        // go on inside this call.
+        // go on inside this call. Counted before the token is read; RunRelogin does the two in the opposite order.
+        Interlocked.Increment(ref _logouts);
         _ = Volatile.Read(ref _reloginStop)?.CancelAsync();
         Flash.CallGameFunction("logout");
         StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
@@ -398,6 +402,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
 
     public bool Relogin(Server? server = null)
     {
+        int logoutsBefore = Volatile.Read(ref _logouts);
         RefreshServersSync();
         Server? reloginServer = server;
         if (reloginServer is not null)
@@ -418,10 +423,12 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
-        return ReloginIP(reloginServer.IP);
+        return ReloginIP(reloginServer.IP, logoutsBefore);
     }
 
-    public bool ReloginIP(string ip)
+    public bool ReloginIP(string ip) => ReloginIP(ip, Volatile.Read(ref _logouts));
+
+    private bool ReloginIP(string ip, int logoutsBefore)
     {
         if (string.IsNullOrWhiteSpace(ip))
         {
@@ -429,7 +436,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
-        return RunRelogin(stop =>
+        return RunRelogin(logoutsBefore, stop =>
         {
             ReloginLog($"Relogging using IP {ip}.");
             StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
@@ -468,6 +475,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
 
     public bool Relogin(string serverName)
     {
+        int logoutsBefore = Volatile.Read(ref _logouts);
         RefreshServersSync();
         Server? requestedServer = CachedServers.Find(x => (x.Name ?? string.Empty).Contains(serverName, StringComparison.OrdinalIgnoreCase))
             ?? ServerList.Find(x => (x.Name ?? string.Empty).Contains(serverName, StringComparison.OrdinalIgnoreCase));
@@ -485,7 +493,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
-        return RunRelogin(stop =>
+        return RunRelogin(logoutsBefore, stop =>
         {
             ReloginLog($"Relogging on server {server.Name} [{server.PlayerCount}/{server.MaxPlayers}].");
             StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
@@ -530,7 +538,8 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     }
 
     // Every relogin runs through here: one at a time, stopped by Logout(), with auto relogin off meanwhile.
-    private bool RunRelogin(Func<CancellationToken, bool> relogin)
+    // logoutsBefore: _logouts when the relogin was asked for, before the server list was read.
+    private bool RunRelogin(int logoutsBefore, Func<CancellationToken, bool> relogin)
     {
         // Claimed atomically: a second relogin, or one started while another login runs, would log out the first one's
         // session, and its AutoRelogin save and restore could leave auto relogin off.
@@ -544,7 +553,13 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
         bool? autoRelogSwitch = null;
         try
         {
-            Volatile.Write(ref _reloginStop, stop);
+            // A full fence: either Logout() sees this token, or its count is seen here.
+            Interlocked.Exchange(ref _reloginStop, stop);
+            if (Volatile.Read(ref _logouts) != logoutsBefore)
+            {
+                stop.Cancel();
+                stop.Token.ThrowIfCancellationRequested();
+            }
             autoRelogSwitch = Options.AutoRelogin;
             Options.AutoRelogin = false;
             return relogin(stop.Token);
