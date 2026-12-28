@@ -50,9 +50,14 @@ public sealed class ClientLauncherTests : IDisposable
     }
 
     [Fact]
-    public void Only_clients_get_the_small_process_settings()
+    public void Only_32_bit_clients_get_the_small_process_settings()
     {
-        ProcessStartInfo client = ClientLauncher.CreateClientStart(out _);
+        // Review of #89: with the options off a client starts with the same .NET settings as before.
+        ProcessStartInfo client64 = ClientLauncher.CreateClientStart(is32Bit: false);
+        foreach (string name in new[] { "DOTNET_GCgen0size", "DOTNET_gcConcurrent", "DOTNET_GCConserveMemory", "DOTNET_ThreadPool_UnfairSemaphoreSpinLimit", "VIBESKUA_ADDED_RUNTIME_SETTINGS" })
+            Assert.False(client64.Environment.ContainsKey(name), name);
+
+        ProcessStartInfo client = ClientLauncher.CreateClientStart(is32Bit: true);
         Assert.Equal("7", client.Environment["DOTNET_GCConserveMemory"]);
         Assert.Contains("DOTNET_GCConserveMemory", client.Environment["VIBESKUA_ADDED_RUNTIME_SETTINGS"]);
 
@@ -64,6 +69,7 @@ public sealed class ClientLauncherTests : IDisposable
             ProcessStartInfo window = ClientLauncher.CreateWindowStart();
             Assert.False(window.Environment.ContainsKey("DOTNET_GCConserveMemory"));
             Assert.False(window.Environment.ContainsKey("VIBESKUA_ADDED_RUNTIME_SETTINGS"));
+            Assert.False(ClientLauncher.CreateClientStart(is32Bit: false).Environment.ContainsKey("DOTNET_GCConserveMemory"));
 
             // The same value set by the user, not by the launcher, stays
             Environment.SetEnvironmentVariable("VIBESKUA_ADDED_RUNTIME_SETTINGS", null);

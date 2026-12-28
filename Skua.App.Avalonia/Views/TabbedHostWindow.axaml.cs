@@ -4185,7 +4185,9 @@ public partial class TabbedHostWindow : Window
                     // Here, before the queue advances: the Exited handler reports it too, but from a later UI-thread
                     // post, and the next client would already have been started as 32-bit. A client that is only slow
                     // is not a failure: it may still show its window.
-                    if (is32Bit && p.HasExited && !_isClosing)
+                    // A tab closed before its window appeared had its process ended on purpose: not a failure either.
+                    if (is32Bit && p.HasExited
+                        && await Dispatcher.UIThread.InvokeAsync(() => !_isClosing && _tabs.ContainsKey(newTab)))
                         Skua.Core.ClientLauncher.Report32BitStartFailure();
                     Dispatcher.UIThread.Post(() =>
                     {

@@ -26,8 +26,8 @@ public static class ClientLauncher
     private const string AddedSettingsVariable = "VIBESKUA_ADDED_RUNTIME_SETTINGS";
 
     /// <summary>
-    /// Garbage collector settings (hexadecimal) for the clients: many small processes that should give memory back,
-    /// instead of one large process that should be as fast as possible.
+    /// Garbage collector settings (hexadecimal) for the 32-bit clients: many small processes that should give memory
+    /// back, instead of one large process that should be as fast as possible. 64-bit clients keep the .NET defaults.
     /// </summary>
     private static readonly KeyValuePair<string, string>[] _clientRuntimeSettings =
     [
@@ -70,7 +70,19 @@ public static class ClientLauncher
     public static ProcessStartInfo CreateClientStart(out bool is32Bit)
     {
         is32Bit = CanRun32Bit();
+        return CreateClientStart(is32Bit);
+    }
+
+    /// <summary>Starts a client that lives inside a window, as the given kind of process.</summary>
+    public static ProcessStartInfo CreateClientStart(bool is32Bit)
+    {
         ProcessStartInfo start = CreateStart(is32Bit ? Executable32 : MainExecutable);
+        if (!is32Bit)
+        {
+            RemoveClientSettings(start);
+            return start;
+        }
+
         // A client starting a client hands on the list of what was added, as well as the settings
         HashSet<string> added = AddedSettings(start);
         foreach ((string name, string value) in _clientRuntimeSettings)
@@ -85,8 +97,7 @@ public static class ClientLauncher
         if (added.Count > 0)
             start.Environment[AddedSettingsVariable] = string.Join(',', added);
 
-        if (is32Bit)
-            start.Environment[RuntimeRoot32Variable] = _runtimeRoot32.Value;
+        start.Environment[RuntimeRoot32Variable] = _runtimeRoot32.Value;
         return start;
     }
 
@@ -122,7 +133,19 @@ public static class ClientLauncher
     {
         return OperatingSystem.IsWindows()
             && Choose32Bit(SettingsFileReader.ReadBool("shared", "ClientsAs32Bit"), Environment.GetEnvironmentVariable(Force64BitVariable) == "1",
-                _failed32Bit, () => File.Exists(Executable32), () => _runtimeRoot32.Value is not null, IsFlash32Registered);
+                _failed32Bit, () => Found(File.Exists(Executable32), "x86\\VibeSkua.exe"),
+                () => Found(_runtimeRoot32.Value is not null, "the 32-bit .NET 10 Desktop Runtime"),
+                () => Found(IsFlash32Registered(), "the 32-bit Flash player"));
+    }
+
+    private static int _missingLogged;
+
+    // The option is on but something is missing: says so once, or the clients would silently run as 64-bit.
+    private static bool Found(bool found, string what)
+    {
+        if (!found && Interlocked.Exchange(ref _missingLogged, 1) == 0)
+            Trace.WriteLine($"Run Clients As 32-bit is on, but {what} was not found. Clients run as 64-bit processes.");
+        return found;
     }
 
     /// <summary>
