@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:content="using:Skua.Shared.Avalonia.Controls.Content">
     
     <Styles.Resources>
         <x:Double x:Key="ScrollBarThickness">6</x:Double>
@@ -7,8 +8,15 @@
         <x:Double x:Key="ScrollBarButtonSize">0</x:Double>
     </Styles.Resources>
 
+    <!-- Soft edges: content fades out at the top/bottom while there is more to scroll that way (ScrollEdgeFade).
+         Off inside text boxes, where a faded first or last line would read as disabled text. -->
     <Style Selector="ScrollViewer">
         <Setter Property="Background" Value="Transparent" />
+        <Setter Property="content:ScrollEdgeFade.IsEnabled" Value="True" />
+    </Style>
+
+    <Style Selector="TextBox /template/ ScrollViewer">
+        <Setter Property="content:ScrollEdgeFade.IsEnabled" Value="False" />
     </Style>
 
     <!-- Sleek, Minimalist Modern Scrollbar -->
