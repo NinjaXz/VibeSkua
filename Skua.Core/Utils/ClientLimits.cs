@@ -8,17 +8,25 @@ namespace Skua.Core.Utils;
 /// </summary>
 /// <remarks>
 /// A Flash write that fails says nothing, so every setting given back is read again: it is forgotten only once the
-/// game shows it, and the next <see cref="Update"/> (the window calls it every second) tries again until then.
+/// game shows it, and the next <see cref="Update"/> (the window calls it every second) tries again until then. The
+/// volume is the exception: it is given up after a few tries.
 /// </remarks>
 public sealed class ClientLimits(IFlashUtil flash)
 {
     public const int LimitedFps = 2;
-    private const string MixerVolumePath = "world.rootClass.mixer.soundTransform.volume";
+    // The game's SoundFX plays every sound through its own SoundTransform, the field "stf".
+    private const string MixerVolumePath = "world.rootClass.mixer.stf.volume";
+    // A volume that can't be read (nothing loaded yet) is tried again only this often, in updates (seconds).
+    private const int UnreadableVolumePause = 10;
+    // A volume the game does not take back is given up after this many updates.
+    private const int MaxVolumeRestores = 5;
 
     // What the game was set to before it was limited; null when it was not changed, or was given back.
     private int? _ownFps;
     private string? _ownQuality;
     private double? _ownVolume;
+    private int _volumePause;
+    private int _volumeRestores;
 
     /// <summary>Whether a setting is still waiting to be given back.</summary>
     public bool HasSavedSettings => _ownFps is not null || _ownQuality is not null || _ownVolume is not null;
@@ -81,22 +89,36 @@ public sealed class ClientLimits(IFlashUtil flash)
 
     private void Mute()
     {
-        double? volume = flash.GetGameObject<double?>(MixerVolumePath);
-        if (volume is null)
-            _ownVolume ??= 1; // when the volume can't be read, full volume is given back, as before
-        else if (volume > 0)
-            _ownVolume = volume;
-        else
+        _volumeRestores = 0;
+        if (_volumePause > 0)
+        {
+            _volumePause--;
             return;
+        }
+
+        // Nothing is saved or written when the volume can't be read: each failed Flash call costs time on the UI thread.
+        if (flash.GetGameObject<double?>(MixerVolumePath) is not { } volume)
+        {
+            _volumePause = UnreadableVolumePause - 1;
+            return;
+        }
+        if (volume <= 0)
+            return;
+        _ownVolume = volume;
         flash.SetGameObject(MixerVolumePath, 0);
     }
 
     private void RestoreVolume()
     {
+        _volumePause = 0;
         if (_ownVolume is not { } volume)
             return;
+        // Counted first: a write that throws is a try too.
+        bool lastTry = ++_volumeRestores >= MaxVolumeRestores;
+        if (lastTry)
+            _ownVolume = null;
         flash.SetGameObject(MixerVolumePath, volume);
-        if (flash.GetGameObject<double?>(MixerVolumePath) is { } now && Math.Abs(now - volume) < 0.001)
+        if (!lastTry && flash.GetGameObject<double?>(MixerVolumePath) is { } now && Math.Abs(now - volume) < 0.001)
             _ownVolume = null;
     }
 }

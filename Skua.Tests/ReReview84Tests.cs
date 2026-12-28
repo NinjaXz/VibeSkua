@@ -16,6 +16,7 @@ public class ReReview84Tests
         public readonly Dictionary<string, string?> Values = new();
         public readonly HashSet<string> SilentlyIgnoredWrites = new();
         public bool ThrowOnWrite;
+        public readonly List<string> Reads = new(), Writes = new();
 
         public event FlashCallHandler? FlashCall { add { } remove { } }
         public void InitializeFlash() { }
@@ -28,8 +29,10 @@ public class ReReview84Tests
             switch (function)
             {
                 case "getGameObject":
+                    Reads.Add(path);
                     return Values.GetValueOrDefault(path);
                 case "setGameObject":
+                    Writes.Add(path);
                     if (ThrowOnWrite)
                         throw new InvalidOperationException("No Flash bridge yet.");
                     if (!SilentlyIgnoredWrites.Contains(path))
@@ -46,7 +49,7 @@ public class ReReview84Tests
         public T? Get<T>(string path) => JsonConvert.DeserializeObject<T>(Values[path]!);
     }
 
-    private const string Fps = "stage.frameRate", Quality = "stage.quality", Volume = "world.rootClass.mixer.soundTransform.volume";
+    private const string Fps = "stage.frameRate", Quality = "stage.quality", Volume = "world.rootClass.mixer.stf.volume";
 
     private static GameValues Game() => new()
     {
@@ -142,16 +145,55 @@ public class ReReview84Tests
     }
 
     [Fact]
-    public void A_volume_that_cannot_be_read_is_given_back_at_full_volume()
+    public void A_volume_that_cannot_be_read_is_never_written_and_seldom_read()
     {
         GameValues game = Game();
         game.Values[Volume] = null;
         ClientLimits limits = new(game);
 
+        for (int second = 0; second < 30; second++)
+            limits.Update(limitGraphics: false, mute: true);
+        Assert.Equal(3, game.Reads.Count(path => path == Volume));
+        Assert.False(limits.HasSavedSettings);
+
+        for (int second = 0; second < 30; second++)
+            limits.Update(limitGraphics: false, mute: false);
+        Assert.Equal(3, game.Reads.Count(path => path == Volume));
+        Assert.DoesNotContain(Volume, game.Writes);
+    }
+
+    [Fact]
+    public void A_volume_that_becomes_readable_while_headless_is_muted_and_given_back()
+    {
+        GameValues game = Game();
+        game.Values[Volume] = null; // the login screen
+        ClientLimits limits = new(game);
         limits.Update(limitGraphics: false, mute: true);
+
+        game.Values[Volume] = "0.6";
+        for (int second = 0; second < 10; second++)
+            limits.Update(limitGraphics: false, mute: true);
         Assert.Equal(0, game.Get<double>(Volume));
         limits.Update(limitGraphics: false, mute: false);
-        Assert.Equal(1, game.Get<double>(Volume));
+        Assert.Equal(0.6, game.Get<double>(Volume));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_volume_the_game_never_takes_back_is_given_up_after_a_few_tries(bool writeThrows)
+    {
+        GameValues game = Game();
+        ClientLimits limits = new(game);
+        limits.Update(limitGraphics: false, mute: true);
+        game.Writes.Clear();
+        game.SilentlyIgnoredWrites.Add(Volume);
+        game.ThrowOnWrite = writeThrows;
+
+        for (int second = 0; second < 30; second++)
+            limits.Update(limitGraphics: false, mute: false);
+        Assert.Equal(5, game.Writes.Count(path => path == Volume));
+        Assert.False(limits.HasSavedSettings);
     }
 
     [Fact]
@@ -163,7 +205,7 @@ public class ReReview84Tests
     }
 
     [Fact]
-    public void A_status_file_write_that_ends_after_the_window_closed_does_not_bring_the_file_back()
+    public async Task A_status_file_write_that_ends_after_the_window_closed_does_not_bring_the_file_back()
     {
         string folder = Path.Combine(TestEnvironment.Root, "status-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -175,7 +217,7 @@ public class ReReview84Tests
         Task write = writer.PendingWrite!;
         writer.Close(TimeSpan.FromMilliseconds(50)); // gives up waiting: the disk is slow
         slowDisk.Set();
-        Assert.True(write.Wait(5000));
+        await write.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(File.Exists(file));
         Assert.False(File.Exists(file + ".tmp"));
@@ -185,7 +227,7 @@ public class ReReview84Tests
     }
 
     [Fact]
-    public void A_status_file_is_written_whole_and_removed_on_close()
+    public async Task A_status_file_is_written_whole_and_removed_on_close()
     {
         string folder = Path.Combine(TestEnvironment.Root, "status-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -193,7 +235,7 @@ public class ReReview84Tests
         StatusFileWriter writer = new(file);
 
         writer.Write("{\"Map\":\"battleon\"}");
-        Assert.True(writer.PendingWrite!.Wait(5000));
+        await writer.PendingWrite!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("{\"Map\":\"battleon\"}", File.ReadAllText(file));
         Assert.False(File.Exists(file + ".tmp"));
 
