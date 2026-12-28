@@ -67,6 +67,7 @@ public class Follower
     private const int LoopDelayMs = 250;
     private const int JumpMinIntervalMs = 500;
     private const int NoRoomNumberGraceMs = 2000;
+    private const int MasterMissingGraceMs = 2000;
     private const string ParkMap = "whitemap-100000";
 
     private readonly IScriptInterface _bot;
@@ -115,6 +116,8 @@ public class Follower
     private bool _wasLoggedIn;
     private bool? _lastWithMaster;
     private DateTime _noRoomNumberSince = DateTime.MinValue;  // loaded map whose name has no room number
+    private string? _noRoomNumberMap;                         // the map that timer is for
+    private DateTime _masterMissingSince = DateTime.MinValue; // was here, but the last lookups missed them
     private volatile bool _parked;
 
     private volatile bool _lockedZone;
@@ -170,6 +173,7 @@ public class Follower
         _parked = false;
         _lastWithMaster = null;
         _noRoomNumberSince = DateTime.MinValue;
+        _masterMissingSince = DateTime.MinValue;
         _lastPreApplyMap = null;
         _lastRescueMap = null;
         _rescueRounds = 0;
@@ -485,8 +489,13 @@ public class Follower
                     // Loaded, but the area name has no number: CoreBots reloads the house
                     // as plain "house" when a script stops there. That never gets a number,
                     // so waiting for one would strand us here - travel to the master.
-                    if (_noRoomNumberSince == DateTime.MinValue)
+                    // Timed per map: a quick map change can pass without a loading tick.
+                    if (_noRoomNumberSince == DateTime.MinValue ||
+                        !string.Equals(myMapName, _noRoomNumberMap, StringComparison.OrdinalIgnoreCase))
+                    {
                         _noRoomNumberSince = DateTime.UtcNow;
+                        _noRoomNumberMap = myMapName;
+                    }
                     if ((DateTime.UtcNow - _noRoomNumberSince).TotalMilliseconds < NoRoomNumberGraceMs)
                     {
                         Wait(token, LoopDelayMs);
@@ -508,10 +517,16 @@ public class Follower
 
                 // Without both room numbers the names can't tell two rooms of one map apart
                 // (every such house is just "house"), so go by whether the master is here.
-                bool sameRoom = myRoom.Length > 0 && m.Room.Length > 0
-                    ? string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(myMapName, m.Map, StringComparison.OrdinalIgnoreCase) &&
-                      _bot.Map!.TryGetPlayer(master, out _);
+                bool sameRoom;
+                if (myRoom.Length > 0 && m.Room.Length > 0)
+                {
+                    _masterMissingSince = DateTime.MinValue;
+                    sameRoom = string.Equals(myRoom, m.MapWithRoom, StringComparison.OrdinalIgnoreCase);
+                }
+                else
+                {
+                    sameRoom = string.Equals(myMapName, m.Map, StringComparison.OrdinalIgnoreCase) && IsMasterHere(master);
+                }
                 if (sameRoom != _lastWithMaster)
                 {
                     _lastWithMaster = sameRoom;
@@ -1634,11 +1649,12 @@ public class Follower
             }
             else
             {
-                if (string.Equals(_bot.Map?.Name, m.Map, StringComparison.OrdinalIgnoreCase))
+                if (m.Room.Length == 0 || string.Equals(_bot.Map?.Name, m.Map, StringComparison.OrdinalIgnoreCase))
                 {
                     // ScriptMap.Join's internal loop only runs when the map name
                     // changes, even with ignoreCheck=true. Send the transfer for a
-                    // different room instance on the same map directly.
+                    // different room instance on the same map directly. The same without
+                    // a room number: with Private Rooms on, Join would add our own.
                     _bot.Map!.JoinPacket(m.MapWithRoom, m.Cell, m.Pad);
                 }
                 else
@@ -1863,6 +1879,25 @@ public class Follower
         {
             return "";
         }
+    }
+
+    /// <summary>
+    /// Whether the master is in our room, for when room numbers can't tell. The player list
+    /// can miss them for a moment, so once together they count as gone only after a while.
+    /// </summary>
+    private bool IsMasterHere(string master)
+    {
+        if (_bot.Map!.TryGetPlayer(master, out _))
+        {
+            _masterMissingSince = DateTime.MinValue;
+            return true;
+        }
+
+        if (_lastWithMaster != true)
+            return false;
+        if (_masterMissingSince == DateTime.MinValue)
+            _masterMissingSince = DateTime.UtcNow;
+        return (DateTime.UtcNow - _masterMissingSince).TotalMilliseconds < MasterMissingGraceMs;
     }
 
     /// <summary>The map is loaded and has a real name, not a mid-transition one.</summary>
