@@ -8,6 +8,9 @@ namespace ButlerV5;
 public class FollowerSettings
 {
     public required Func<bool> PassiveAttack { get; init; }
+
+    /// <summary>Keep casting the class's friendly skills while there is nothing to fight.</summary>
+    public required Func<bool> PreBuff { get; init; }
     public required Func<int> GotoDelayMs { get; init; }
     public required Func<int> RescueThreshold { get; init; }
     public required Func<bool> LeechMode { get; init; }
@@ -69,6 +72,7 @@ public class Follower
     private readonly FollowerSettings _settings;
     // Detailed diagnostic text first; anonymous Skua script-log status second.
     private readonly Action<string, string> _log;
+    private readonly FriendlyBuffs _buffs;
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -142,6 +146,7 @@ public class Follower
         _bot = bot;
         _settings = settings;
         _log = log;
+        _buffs = new FriendlyBuffs(bot);
     }
 
     public void Start(string master, FollowSource source)
@@ -179,7 +184,7 @@ public class Follower
         try { _bot.Flash.FlashCall += OnFlashCall; } catch { }
         _packetStreamLogged = false;
         DebugLog.Log("Follower",
-            $"options in THIS client: passiveAttack={_settings.PassiveAttack()} leech={_settings.LeechMode()} " +
+            $"options in THIS client: passiveAttack={_settings.PassiveAttack()} preBuff={_settings.PreBuff()} leech={_settings.LeechMode()} " +
             $"park={_settings.Park()} gotoDelay={_settings.GotoDelayMs()}ms alwaysGoto={_settings.AlwaysGoto()} copyWalk={_settings.CopyWalk()} " +
             $"questSync={_settings.QuestSync()} rescue={_settings.RescueThreshold()} " +
             $"instantWarnings={_settings.InstantWarnings()} questBypass={_settings.QuestBypasses()} questClone={_settings.QuestClone()}");
@@ -1317,6 +1322,11 @@ public class Follower
                 else if (_skillsPaused)
                     ResumeSkills();
                 _bot.Combat.Attack("*");
+
+                // HasTarget only counts living monsters, so false = the cell is clear.
+                // StopAttacking is a counter-attack pause, not an empty cell.
+                if (_settings.PreBuff() && !_bot.Player.HasTarget && !_bot.Combat.StopAttacking)
+                    _buffs.CastNext();
             }
             else
             {
@@ -1326,6 +1336,15 @@ public class Follower
                 if (_skillsActive && !_skillsPaused)
                     PauseSkills();
                 StopAttacking(deaggroJump: true);
+
+                // Buffing someone who is fighting puts us on their monsters' target list,
+                // so an idle butler only buffs while the whole cell is out of combat.
+                if (_settings.PreBuff())
+                {
+                    string cell = _bot.Player!.Cell;
+                    if (_bot.Map!.Players?.Any(p => p.Cell == cell && p.State == 2) == false)
+                        _buffs.CastNext();
+                }
             }
         }
         catch
