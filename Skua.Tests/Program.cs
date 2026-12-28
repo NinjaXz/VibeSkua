@@ -65,6 +65,12 @@ public static class Program
             }
             case CompilerWorker.Argument:
             {
+                // Takes one request, keeps it for the test and ends without an answer
+                if (Environment.GetEnvironmentVariable("VIBESKUA_TEST_HELPER_REQUEST") is { Length: > 0 } requestFile)
+                {
+                    File.WriteAllText(requestFile, Console.In.ReadLine());
+                    return 1;
+                }
                 CompilerWorker.RunServer(Console.OpenStandardInput(), Console.OpenStandardOutput());
                 return 0;
             }

@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.DependencyInjection;
 using Skua.Core;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
@@ -59,12 +60,7 @@ public class CompilerHelperTests : IAsyncLifetime
     {
         // A helper an earlier test left running would be stopped before this compile's request reaches it, and a new one
         // would then answer: only the helper this compile starts may be running.
-        foreach (Process idle in Helpers())
-        {
-            idle.Kill();
-            idle.WaitForExit(5000);
-        }
-        await Task.Delay(300); // the client notices the end
+        await StopHelpers();
 
         CompilerWorker.ExecutablePath = _worker;
         int helperResults = CompilerWorker.HelperResults;
@@ -140,6 +136,91 @@ public class CompilerHelperTests : IAsyncLifetime
         {
             try { Directory.Delete(folder, true); } catch { }
         }
+    }
+
+    // Second review of #88: a helper that outlives its stop finished later and moved its assembly over the client's one.
+    [Fact]
+    public async Task A_helper_that_finishes_after_the_client_took_over_cannot_replace_its_assembly()
+    {
+        await StopHelpers();
+        string folder = Directory.CreateTempSubdirectory("skua-helper-test-").FullName;
+        string requestFile = Path.Combine(folder, "request.json");
+        Environment.SetEnvironmentVariable("VIBESKUA_TEST_HELPER_REQUEST", requestFile);
+        try
+        {
+            CompilerWorker.ExecutablePath = _worker;
+            int helperResults = CompilerWorker.HelperResults;
+            string output = Path.Combine(folder, "Late-123.dll");
+            Assert.True(CompileToDisk("public class Late { }", output, out string error), error);
+            Assert.Equal(helperResults, CompilerWorker.HelperResults); // the client compiled it
+            Assert.Equal("123", AssemblyName.GetAssemblyName(output).Name);
+
+            // The helper that was given up finishes now: the real helper code runs the request it had received.
+            byte[] sentinel = [1, 2, 3];
+            File.WriteAllBytes(output, sentinel);
+            string line = File.ReadAllText(requestFile);
+            using MemoryStream input = new(new UTF8Encoding(false).GetBytes(line + "\n"));
+            using MemoryStream answers = new();
+            CompilerWorker.RunServer(input, answers);
+            Assert.Null(JsonSerializer.Deserialize<CompilerWorker.Result>(Encoding.UTF8.GetString(answers.ToArray()))!.Error);
+
+            Assert.Equal(sentinel, File.ReadAllBytes(output));
+            // What it left is a ".tmp", which the cache cleanup deletes.
+            string late = JsonSerializer.Deserialize<CompilerWorker.Request>(line)!.OutputPath;
+            Assert.True(File.Exists(late));
+            Assert.Equal(".tmp", Path.GetExtension(late));
+            Assert.Equal(folder, Path.GetDirectoryName(late));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VIBESKUA_TEST_HELPER_REQUEST", null);
+            try { Directory.Delete(folder, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Only_the_accepted_assembly_is_left_after_a_helper_compile()
+    {
+        string folder = Directory.CreateTempSubdirectory("skua-helper-test-").FullName;
+        try
+        {
+            CompilerWorker.ExecutablePath = _worker;
+            int helperResults = CompilerWorker.HelperResults;
+            string output = Path.Combine(folder, "Name-456.dll");
+            Assert.True(CompileToDisk("public class Named { }", output, out string error), error);
+            Assert.Equal([output], Directory.GetFiles(folder));
+            Assert.Equal("456", AssemblyName.GetAssemblyName(output).Name); // named as when the client compiles it
+
+            // A compiler error is the helper's answer: not compiled again, and nothing written.
+            Assert.False(CompileToDisk("public class Broken { int X => \"x\"; }", Path.Combine(folder, "Broken-789.dll"), out error));
+            Assert.Contains("CS0029", error);
+            Assert.Equal([output], Directory.GetFiles(folder));
+            Assert.Equal(helperResults + 2, CompilerWorker.HelperResults);
+        }
+        finally
+        {
+            try { Directory.Delete(folder, true); } catch { }
+        }
+    }
+
+    private static bool CompileToDisk(string source, string output, out string error)
+    {
+        Compiler compiler = Ioc.Default.GetRequiredService<Compiler>();
+        bool compiled = (bool)typeof(Compiler).GetMethod("CompileAssemblyToDisk", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(compiler, [source, output])!;
+        error = compiler.ErrorMessage ?? string.Empty;
+        return compiled;
+    }
+
+    // Stops the helpers earlier tests left running, so the next compile starts its own.
+    private static async Task StopHelpers()
+    {
+        foreach (Process idle in Helpers())
+        {
+            idle.Kill();
+            idle.WaitForExit(5000);
+        }
+        await Task.Delay(300); // the client notices the end
     }
 
     private static IEnumerable<Process> Helpers() =>
