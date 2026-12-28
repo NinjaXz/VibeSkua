@@ -122,8 +122,11 @@ public class SessionTests
         public void Receive(LogoutMessage message) => Interlocked.Increment(ref Count);
     }
 
-    [Fact]
-    public void A_relogin_while_another_login_runs_does_not_log_out_that_session()
+    [Theory]
+    [InlineData("name")]
+    [InlineData("server")]
+    [InlineData("ip")]
+    public void A_relogin_while_another_login_runs_does_not_log_out_that_session(string kind)
     {
         List<string> log = new();
         IScriptOption options = Stub.Of<IScriptOption>(s => s.Set("ReloginServer", _ => "Twilly").Set("AutoRelogin", _ => true));
@@ -143,7 +146,12 @@ public class SessionTests
         StrongReferenceMessenger.Default.Register<LogoutMessage, int>(logouts, (int)MessageChannels.GameEvents);
         try
         {
-            Assert.False(servers.Relogin("Twilly"));
+            Assert.False(kind switch
+            {
+                "name" => servers.Relogin("Twilly"),
+                "server" => servers.Relogin(servers.CachedServers[0]),
+                _ => servers.ReloginIP("127.0.0.1")
+            });
         }
         finally
         {
@@ -216,5 +224,32 @@ public class SessionTests
         ScriptPlayer player = new(new(() => flash), new(() => Stub.Of<IScriptOption>()), new(() => Stub.Of<IScriptWait>()),
             new(() => Stub.Of<IScriptInventory>()));
         Assert.Equal(loggedIn, player.LoggedIn);
+    }
+
+    // Follow-up of #87: a logout stops a relogin by IP too, and gives back the auto relogin setting.
+    [Fact]
+    public async Task A_logout_during_a_relogin_by_ip_stops_it()
+    {
+        bool autoRelogin = true;
+        int logins = 0;
+        IScriptOption options = Stub.Of<IScriptOption>(s => s
+            .Set("AutoRelogin", _ => autoRelogin).Set("set_AutoRelogin", args => { autoRelogin = (bool)args![0]!; return null; }));
+        IFlashUtil flash = Stub.Of<IFlashUtil>(s => s
+            .Set("CallGameFunction", args => { if (args![0] is "login") Interlocked.Increment(ref logins); return null; })
+            .Set("GetGameObject", args => args!.Length > 1 ? args[1] : null)
+            .Set("GetGameObjectStatic", args => args is { Length: > 1 } ? args[1] : null));
+        ScriptServers servers = new(new(() => flash), new(() => Stub.Of<IScriptPlayer>()), new(() => Stub.Of<IScriptWait>()),
+            new(() => options), new(() => Stub.Of<IScriptBotStats>()), new(() => Stub.Of<IScriptManager>()), new(() => Stub.Of<ILogService>()));
+
+        Task<bool> relogin = Task.Run(() => servers.ReloginIP("127.0.0.1"));
+        Assert.True(SpinWait.SpinUntil(() => servers.IsReloginInProgress && !autoRelogin, 5000));
+        servers.Logout();
+
+        Assert.True(await Task.WhenAny(relogin, Task.Delay(1500)) == relogin, "The relogin went on after the logout.");
+        Assert.False(await relogin);
+        Assert.Equal(0, Volatile.Read(ref logins));
+        Assert.True(servers.IsIntentionalLogout);
+        Assert.True(autoRelogin);
+        Assert.False(servers.IsReloginInProgress);
     }
 }

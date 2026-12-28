@@ -85,7 +85,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
     // after Logout() starts; it leaves the flag alone for this long after the call.
     private const int LogoutSettleMs = 5000;
     private long _logoutStartedAt = long.MinValue / 2;
-    // Cancelled by Logout() while Relogin(string) runs. Never disposed: a logout may cancel it just as the relogin ends.
+    // Cancelled by Logout() while a relogin runs. Never disposed: a logout may cancel it just as the relogin ends.
     private CancellationTokenSource? _reloginStop;
     public bool IsLogoutInProgress => Environment.TickCount64 - Interlocked.Read(ref _logoutStartedAt) < LogoutSettleMs;
 
@@ -429,14 +429,13 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
-        bool autoRelogSwitch = Options.AutoRelogin;
-        Options.AutoRelogin = false;
-        try
+        return RunRelogin(stop =>
         {
             ReloginLog($"Relogging using IP {ip}.");
             StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
 
-            Thread.Sleep(2000);
+            if (stop.WaitHandle.WaitOne(2000))
+                stop.ThrowIfCancellationRequested();
             StrongReferenceMessenger.Default.Send<LogoutMessage, int>((int)MessageChannels.GameEvents);
             DisconnectForRelogin();
 
@@ -447,26 +446,24 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
                 Login(Player.Username, Player.Password);
 
             ReloginLog($"Waiting for server list screen before connecting to IP {ip}...");
-            if (!WaitForServerListReady(CancellationToken.None).GetAwaiter().GetResult())
+            if (!WaitForServerListReady(stop).GetAwaiter().GetResult())
             {
                 ReloginLog($"Authentication timed out or froze while connecting to IP {ip}.");
                 return false;
             }
 
             Thread.Sleep(100);
+            stop.ThrowIfCancellationRequested();
             try { Flash.Call("loadPolicyFile", ip, 5588); } catch { }
             try { Flash.Call("killLoginModals"); } catch { }
             ConnectIP(ip);
 
-            Wait.ForTrue(() => Player.Playing && Flash.IsWorldLoaded, Options.LoginTimeout / 100);
+            Wait.ForTrue(() => stop.IsCancellationRequested || (Player.Playing && Flash.IsWorldLoaded), Options.LoginTimeout / 100);
+            stop.ThrowIfCancellationRequested();
             bool connected = Player.Playing;
             ReloginLog(connected ? "Relogin by IP successful." : "Relogin by IP failed.");
             return connected;
-        }
-        finally
-        {
-            Options.AutoRelogin = autoRelogSwitch;
-        }
+        });
     }
 
     public bool Relogin(string serverName)
@@ -488,6 +485,53 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             return false;
         }
 
+        return RunRelogin(stop =>
+        {
+            ReloginLog($"Relogging on server {server.Name} [{server.PlayerCount}/{server.MaxPlayers}].");
+            StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
+            StrongReferenceMessenger.Default.Send<LogoutMessage, int>((int)MessageChannels.GameEvents);
+            DisconnectForRelogin();
+            Stats.Relogins++;
+
+            if (_loginInfoSetted)
+                Login(_username, _password);
+            else
+                Login(Player.Username, Player.Password);
+
+            ReloginLog($"Waiting for server list screen before connecting to {server.Name}...");
+            if (!WaitForServerListReady(stop).GetAwaiter().GetResult())
+            {
+                ReloginLog($"Authentication timed out or froze while connecting to {server.Name}.");
+                return false;
+            }
+
+            Thread.Sleep(100);
+            stop.ThrowIfCancellationRequested();
+            int port = server.Port > 0 ? server.Port : 5588;
+            try { Flash.Call("loadPolicyFile", server.IP, port); } catch { }
+            try { Flash.Call("killLoginModals"); } catch { }
+            ConnectToServer(JsonConvert.SerializeObject(server));
+
+            bool connected = WaitForGameEntry(stop).GetAwaiter().GetResult();
+            stop.ThrowIfCancellationRequested();
+            if (!connected && !IsIntentionalLogout && !Manager.ShouldExit)
+            {
+                // The game server often refuses an account whose previous session just ended
+                ReloginLog($"Could not enter {server.Name} yet; trying again.");
+                DisconnectForRelogin();
+                using CancellationTokenSource retryLimit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                retryLimit.CancelAfter(_reloginRetryLimit);
+                connected = Task.Run(() => EnsureLogin(server.Name, retryLimit.Token)).GetAwaiter().GetResult();
+                stop.ThrowIfCancellationRequested();
+            }
+            ReloginLog(connected ? $"Relogin successful on {server.Name}." : $"Relogin failed on {server.Name}.");
+            return connected;
+        });
+    }
+
+    // Every relogin runs through here: one at a time, stopped by Logout(), with auto relogin off meanwhile.
+    private bool RunRelogin(Func<CancellationToken, bool> relogin)
+    {
         // Claimed atomically: a second relogin, or one started while another login runs, would log out the first one's
         // session, and its AutoRelogin save and restore could leave auto relogin off.
         if (Interlocked.Increment(ref _loginLoops) > 1)
@@ -503,45 +547,7 @@ public partial class ScriptServers : ObservableRecipient, IScriptServers
             Volatile.Write(ref _reloginStop, stop);
             autoRelogSwitch = Options.AutoRelogin;
             Options.AutoRelogin = false;
-            ReloginLog($"Relogging on server {server.Name} [{server.PlayerCount}/{server.MaxPlayers}].");
-            StrongReferenceMessenger.Default.Send<LogoutRequestedMessage, int>(new(), (int)MessageChannels.GameEvents);
-            StrongReferenceMessenger.Default.Send<LogoutMessage, int>((int)MessageChannels.GameEvents);
-            DisconnectForRelogin();
-            Stats.Relogins++;
-
-            if (_loginInfoSetted)
-                Login(_username, _password);
-            else
-                Login(Player.Username, Player.Password);
-
-            ReloginLog($"Waiting for server list screen before connecting to {server.Name}...");
-            if (!WaitForServerListReady(stop.Token).GetAwaiter().GetResult())
-            {
-                ReloginLog($"Authentication timed out or froze while connecting to {server.Name}.");
-                return false;
-            }
-
-            Thread.Sleep(100);
-            stop.Token.ThrowIfCancellationRequested();
-            int port = server.Port > 0 ? server.Port : 5588;
-            try { Flash.Call("loadPolicyFile", server.IP, port); } catch { }
-            try { Flash.Call("killLoginModals"); } catch { }
-            ConnectToServer(JsonConvert.SerializeObject(server));
-
-            bool connected = WaitForGameEntry(stop.Token).GetAwaiter().GetResult();
-            stop.Token.ThrowIfCancellationRequested();
-            if (!connected && !IsIntentionalLogout && !Manager.ShouldExit)
-            {
-                // The game server often refuses an account whose previous session just ended
-                ReloginLog($"Could not enter {server.Name} yet; trying again.");
-                DisconnectForRelogin();
-                using CancellationTokenSource retryLimit = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                retryLimit.CancelAfter(_reloginRetryLimit);
-                connected = Task.Run(() => EnsureLogin(server.Name, retryLimit.Token)).GetAwaiter().GetResult();
-                stop.Token.ThrowIfCancellationRequested();
-            }
-            ReloginLog(connected ? $"Relogin successful on {server.Name}." : $"Relogin failed on {server.Name}.");
-            return connected;
+            return relogin(stop.Token);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
