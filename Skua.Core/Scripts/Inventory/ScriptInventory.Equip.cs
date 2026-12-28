@@ -316,6 +316,8 @@ public partial class ScriptInventory
             return;
         }
 
+        if (LeftUnconfirmedByStop(target.Name, elapsed))
+            return;
         AddTrace($"state after {EquipStateJson(target.ID)}");
         DumpTrace($"{target.Name} (ItemID {target.ID}) not confirmed after {elapsed}ms" + (Player.Playing ? string.Empty : ", player not playing"));
     }
@@ -346,6 +348,20 @@ public partial class ScriptInventory
 
     // Sends the equip and polls until poll says it is on. A combat refusal for this send stops the polling at once:
     // after the fight the equip goes out one more time.
+    // The stop routine of a script equips from another thread. On the script's own thread Flash gives no answers once
+    // the script is stopping, so there is nothing to wait for.
+    private bool CanConfirmWhileStopping => Manager.ShouldExit && Thread.CurrentThread.Name != "Script Thread";
+    private static readonly TimeSpan StoppingConfirmLimit = TimeSpan.FromMilliseconds(1500);
+
+    // An equip that could not be confirmed because the script was stopping is no failure worth the whole trace.
+    private bool LeftUnconfirmedByStop(string name, long elapsedMs)
+    {
+        if (!Manager.ShouldExit)
+            return false;
+        Logger.DebugLog($"[Equip] {name} not confirmed after {elapsedMs}ms: the script was stopping.");
+        return true;
+    }
+
     private bool SendAndConfirm(Action send, Func<int, long, bool> poll, out long elapsedMs)
     {
         Stopwatch watch = Stopwatch.StartNew();
@@ -363,6 +379,15 @@ public partial class ScriptInventory
                 refused = !equipped && Interlocked.Read(ref _combatRefusedAtTicks) >= sentAt;
                 return equipped || refused;
             }, Wait.OverrideTimeout ? Wait.ItemActionTimeout : 10);
+
+            // While the script is stopping that wait looks only once, before the server has answered.
+            Stopwatch stopping = Stopwatch.StartNew();
+            while (!equipped && !refused && CanConfirmWhileStopping && Player.Playing && stopping.Elapsed < StoppingConfirmLimit)
+            {
+                Thread.Sleep(100);
+                equipped = poll(++polls, watch.ElapsedMilliseconds);
+                refused = !equipped && Interlocked.Read(ref _combatRefusedAtTicks) >= sentAt;
+            }
 
             if (equipped || !refused || attempt >= 2 || !Player.Playing)
             {
@@ -423,6 +448,8 @@ public partial class ScriptInventory
             return;
         }
 
+        if (LeftUnconfirmedByStop(name, elapsed))
+            return;
         AddTrace($"state after {EquipStateJson(id)}");
         DumpTrace($"{name} (ItemID {id}, slot {slot ?? "?"}) not confirmed after {elapsed}ms" + (Player.Playing ? string.Empty : ", player not playing"));
     }

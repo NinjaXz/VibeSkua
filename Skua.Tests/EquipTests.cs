@@ -61,7 +61,7 @@ public class EquipTests
         StrongReferenceMessenger.Default.Send<ExtensionPacketMessage, int>(new(packet), (int)MessageChannels.GameEvents);
     }
 
-    private static (ScriptInventory Inventory, ConcurrentQueue<string> Log) Inventory(GameFlash flash, Func<bool> inCombat)
+    private static (ScriptInventory Inventory, ConcurrentQueue<string> Log) Inventory(GameFlash flash, Func<bool> inCombat, bool stopping = false)
     {
         ConcurrentQueue<string> log = new();
         IScriptWait wait = Stub.Of<IScriptWait>(s => s
@@ -72,7 +72,7 @@ public class EquipTests
                 int timeout = args[1] is int t ? t : (int)args[2]!;
                 for (int i = 0; i < timeout; i++)
                 {
-                    if (predicate())
+                    if (predicate() || stopping) // the real wait looks once while the script is stopping
                         return true;
                     Thread.Sleep(100);
                 }
@@ -85,7 +85,7 @@ public class EquipTests
             .Set("State", _ => inCombat() ? 2 : 1));
         ILogService logger = Stub.Of<ILogService>(s => s.Set("ScriptLog", args => { log.Enqueue((string)args![0]!); return null; }));
         ScriptInventory inventory = new(new(() => flash), new(() => Stub.Of<IScriptSend>()), new(() => Stub.Of<IScriptOption>()), new(() => wait),
-            new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptManager>()), new(() => player), logger);
+            new(() => Stub.Of<IScriptMap>()), new(() => Stub.Of<IScriptManager>(s => s.Set("ShouldExit", _ => stopping))), new(() => player), logger);
         return (inventory, log);
     }
 
@@ -339,4 +339,28 @@ public class EquipTests
     [Fact]
     public void A_long_equip_state_is_cut()
         => Assert.True(ScriptInventory.CompactEquipState(new string('x', 5000), 1).Length <= 1203);
+
+    // Review of #86: the stop routine's equips were logged as failed 0 ms after they were sent.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_equip_while_the_script_is_stopping_is_not_logged_as_failed(bool lands)
+    {
+        GameFlash flash = new() { ApplyEquip = _ => false };
+        flash.OnSend = _ => { if (lands) Task.Delay(200).ContinueWith(_ => flash.Equipped = true); };
+        (ScriptInventory inventory, ConcurrentQueue<string> log) = Inventory(flash, () => false, stopping: true);
+        Stopwatch watch = Stopwatch.StartNew();
+        try
+        {
+            inventory.EquipItem(CapeId);
+            Assert.Equal(lands, flash.Equipped); // it waited for the server's answer
+            Assert.Equal(1, flash.Sends);
+            Assert.DoesNotContain(log, line => line.Contains("not confirmed"));
+            Assert.True(watch.ElapsedMilliseconds < 4000, $"The stop was held up {watch.ElapsedMilliseconds} ms.");
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(inventory);
+        }
+    }
 }
