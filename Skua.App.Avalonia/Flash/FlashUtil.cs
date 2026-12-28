@@ -364,7 +364,8 @@ public class FlashUtil : IFlashUtil
             case float _:
             case long _:
             case int _:
-                return $"<number>{o}</number>";
+                // Always with a point: Flash reads a decimal comma (e.g. Windows in Portuguese) as NaN.
+                return string.Create(CultureInfo.InvariantCulture, $"<number>{o}</number>");
 
             case ExpandoObject _:
                 StringBuilder sb = new StringBuilder().Append("<object>");

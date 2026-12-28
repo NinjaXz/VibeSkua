@@ -50,7 +50,7 @@ public static class MemoryUtils
     /// From this much physical memory in use, released pages are worth it. Below it (a PC with plenty of free RAM)
     /// releasing only makes the pages fault back in right after, which costs CPU and gains nothing.
     /// </summary>
-    public const int ReleaseFromMemoryLoad = 50;
+    public const int ReleaseFromMemoryLoad = 80;
 
     /// <summary>
     /// Calls <see cref="ReleaseUnusedPages"/> about twice a minute until the process ends, while the machine's memory is
