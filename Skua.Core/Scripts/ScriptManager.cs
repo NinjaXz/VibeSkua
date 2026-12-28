@@ -287,6 +287,9 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
             ScriptRunning = true;
             _scriptRunId = Guid.NewGuid().ToString("N");
             _stopBeforeThread = false;
+            // A stop that ended the last start before its thread ran left this set: only the thread clears it.
+            lock (_stateLock)
+                _stoppedByScript = false;
         }
 
         string scriptCorrelationId;
@@ -575,25 +578,35 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         });
     }
 
+    private static readonly TimeSpan StoppedStartLimit = TimeSpan.FromSeconds(10);
+
+    private bool IsCurrentRun(string? runId)
+    {
+        lock (_threadLock)
+            return ScriptRunning && _scriptRunId == runId;
+    }
+
     public async ValueTask StopScript(bool runScriptStoppingEvent = true)
     {
         Task autoStop = StopAutoForScriptAsync();
 
         string? scriptCorrelationId;
+        bool stoppedBeforeThread = false;
         lock (_threadLock)
         {
             scriptCorrelationId = _scriptRunId;
             // Still compiling or configuring: no thread or token yet, so the start checks this before it runs.
             if (ScriptRunning && ScriptCts is null)
-                _stopBeforeThread = true;
+                _stopBeforeThread = stoppedBeforeThread = true;
+            // In the same lock: the stop marks the run it found, never one that starts right after it.
+            lock (_stateLock)
+            {
+                _runScriptStoppingBool = runScriptStoppingEvent;
+                _stoppedByScript = true;
+            }
         }
 
         _diagnostics.RecordEvent("Script", "StopRequested", correlationId: scriptCorrelationId);
-        lock (_stateLock)
-        {
-            _runScriptStoppingBool = runScriptStoppingEvent;
-            _stoppedByScript = true;
-        }
 
         ScriptCts?.Cancel();
 
@@ -604,6 +617,15 @@ public partial class ScriptManager : ObservableObject, IScriptManager, IDisposab
         }
 
         await autoStop.ConfigureAwait(false);
+
+        // The start ends itself once the compile is done. Returning earlier, a new start would be told that a script is
+        // already running. Limited: an open options window can hold the start for as long as it stays open.
+        if (stoppedBeforeThread)
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (IsCurrentRun(scriptCorrelationId) && waited.Elapsed < StoppedStartLimit)
+                await Task.Delay(50).ConfigureAwait(false);
+        }
         await Wait.ForTrueAsync(() => ScriptCts == null, 30).ConfigureAwait(false);
 
         Thread? thread;

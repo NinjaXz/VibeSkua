@@ -31,6 +31,32 @@ public class StabilityTests : IAsyncLifetime
         Assert.True(SpinWait.SpinUntil(() => !Manager.ScriptRunning, 5000));
     }
 
+    // Review of #88: the stop left its mark for the next run, whose crash then looked like a normal stop.
+    [Fact]
+    public async Task A_crash_after_a_stop_during_compile_is_still_reported()
+    {
+        object recipient = new();
+        int errors = 0;
+        StrongReferenceMessenger.Default.Register<ScriptErrorMessage, int>(recipient, (int)MessageChannels.ScriptStatus, (_, _) => Interlocked.Increment(ref errors));
+        try
+        {
+            Manager.SetLoadedScript(TestEnvironment.WriteScript("A/StoppedEarly.cs"));
+            Task<Exception?> start = Manager.StartScript();
+            await Manager.StopScript();
+            Assert.False(Manager.ScriptRunning); // a new start right after the stop is not refused
+            Assert.IsAssignableFrom<OperationCanceledException>(await start);
+
+            Manager.SetLoadedScript(TestEnvironment.WriteScript("A/Crashes.cs", "throw new InvalidOperationException(\"crash\");"));
+            Assert.Null(await Manager.StartScript());
+            Assert.True(SpinWait.SpinUntil(() => !Manager.ScriptRunning, 5000));
+            Assert.Equal(1, errors);
+        }
+        finally
+        {
+            StrongReferenceMessenger.Default.UnregisterAll(recipient);
+        }
+    }
+
     // The stop interrupts the script's thread when it takes long. Landing in the cleanup, that closed the client.
     [Fact]
     public async Task Stopping_never_interrupts_the_cleanup_after_a_script()
