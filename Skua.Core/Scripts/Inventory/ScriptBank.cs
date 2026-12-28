@@ -17,7 +17,8 @@ public partial class ScriptBank : IScriptBank
         Lazy<IScriptInventory> inventory,
         Lazy<IScriptOption> options,
         Lazy<IScriptManager> manager,
-        Lazy<IScriptPlayer> player)
+        Lazy<IScriptPlayer> player,
+        ILogService logger)
     {
         _lazyFlash = flash;
         _lazySend = send;
@@ -27,6 +28,7 @@ public partial class ScriptBank : IScriptBank
         _lazyOptions = options;
         _lazyManager = manager;
         _lazyPlayer = player;
+        _logger = logger;
 
         StrongReferenceMessenger.Default.Register<ScriptBank, BankLoadedMessage>(this, (r, m) => r.Loaded = true);
         StrongReferenceMessenger.Default.Register<ScriptBank, BankLoadedMessage, int>(this, (int)MessageChannels.GameEvents, (r, m) => r.Loaded = true);
@@ -42,6 +44,7 @@ public partial class ScriptBank : IScriptBank
     private readonly Lazy<IScriptOption> _lazyOptions;
     private readonly Lazy<IScriptManager> _lazyManager;
     private readonly Lazy<IScriptPlayer> _lazyPlayer;
+    private readonly ILogService _logger;
 
     private IFlashUtil Flash => _lazyFlash.Value;
     private IScriptSend Send => _lazySend.Value;
@@ -54,27 +57,85 @@ public partial class ScriptBank : IScriptBank
 
     public bool Loaded { get; set; } = false;
 
-    // Read through FlashListReader: the game sends the list only when it changed since the last read. As before (the
-    // binding's default), a read that fails gives an empty list; cancellation is not swallowed.
     private readonly FlashItemsReader<InventoryItem> _itemsReader = new("world.bankinfo.items", i => i.Clone());
+
+    // Same rule as the inventory (ScriptInventory.Items): a read that failed while the game holds bank items is tried
+    // again and logged, instead of looking like an empty bank. Cancellation is never swallowed.
 
     public List<InventoryItem> Items
     {
         get
         {
-            try
+            List<InventoryItem>? items = ReadItems(out string? failure);
+            for (int retry = 1; items is null && retry <= ItemsReadRetry.Retries; retry++)
             {
-                return _itemsReader.Read(Flash) ?? new();
+                LogItemsReadFailure(ref _lastItemsFailureLog, $"Bank read failed ({failure}); reading again ({retry}/{ItemsReadRetry.Retries}).");
+                ItemsReadRetry.Pause(Manager);
+                items = ReadItems(out failure);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch
-            {
-                return new();
-            }
+            if (items is null)
+                LogItemsReadFailure(ref _lastItemsGaveUpLog, $"Bank read failed ({failure}) after {ItemsReadRetry.Retries} retries; treating it as empty.");
+            return items ?? new();
         }
+    }
+
+    // At most one line of each kind every few seconds, so a failure that keeps happening doesn't flood the debug log.
+    // Giving up has its own limit: it comes right after the "reading again" lines and tells a wrong empty list from a
+    // read that recovered.
+    private long _lastItemsFailureLog;
+    private long _lastItemsGaveUpLog;
+
+    private void LogItemsReadFailure(ref long lastLog, string message)
+    {
+        long now = Environment.TickCount64;
+        long last = Interlocked.Read(ref lastLog);
+        if (now - last < 5000 || Interlocked.CompareExchange(ref lastLog, now, last) != last)
+            return;
+        _logger.DebugLog(message);
+    }
+
+    // The bank items, or null when the read failed while the game holds bank items. A bank that is not loaded, or is
+    // really empty, gives an empty list, not a failure.
+    private List<InventoryItem>? ReadItems(out string? failure)
+    {
+        failure = null;
+        List<InventoryItem>? items;
+        try
+        {
+            items = _itemsReader.Read(Flash);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            failure = $"{e.GetType().Name}: {e.Message}";
+            return null;
+        }
+        if (items is { Count: > 0 })
+            return items;
+
+        // Nothing, or an empty list, came back: accept it only when the game confirms it holds no items. A count that
+        // can't be read is a failed read too, except for a bank that was not loaded this session (no items to read yet) or
+        // a player who is not logged in: a dropped connection leaves Loaded set until the next logout.
+        int held;
+        try
+        {
+            held = Flash.GetGameObject("world.bankinfo.items.length", -1);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            held = -1;
+        }
+        if (held == 0 || (held < 0 && (!Loaded || !Player.LoggedIn)))
+            return items ?? new();
+        failure = held > 0 ? "the game holds items but the read returned none" : "the read returned none and the item count could not be read";
+        return null;
     }
 
     [ObjectBinding("world.myAvatar.objData.iBankSlots")]
