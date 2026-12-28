@@ -704,7 +704,7 @@ public class ScriptInterface : IScriptInterface, IScriptInterfaceManager, IDispo
 
                         case "getDrop":
                             bool toBank = Convert.ToBoolean(data.bBank);
-                            Messenger.Send<DropPickupResultMessage, int>(new(Convert.ToInt32(data.ItemID), data.bSuccess == 1), (int)MessageChannels.GameEvents);
+                            Messenger.Send<DropPickupResultMessage, int>(new(Convert.ToInt32(data.ItemID), data.bSuccess == 1) { Quantity = data.bSuccess == 1 ? Convert.ToInt32(data.iQty) : 0 }, (int)MessageChannels.GameEvents);
                             if (data.bSuccess == 1)
                             {
                                 int pickedUpQuantity = Convert.ToInt32(data.iQty);

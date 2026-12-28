@@ -225,4 +225,61 @@ public class DropRefusalTests
         ExpireHeld(drop);
         Assert.Equal(1, LoopPass(drop, game));
     });
+
+    private static void Accept(int id, int quantity) =>
+        StrongReferenceMessenger.Default.Send<DropPickupResultMessage, int>(new(id, true) { Quantity = quantity }, (int)MessageChannels.GameEvents);
+
+    // Review of #82: every accepted pickup dropped the snapshot, so normal farming read the bank on almost every pass.
+    [Fact]
+    public void Accepted_drops_do_not_read_the_bank_again() => Run((drop, game) =>
+    {
+        const int refusedId = 910030, farmedId = 910031;
+        game.Bank.Add(new InventoryItem { ID = refusedId, Name = "Banked", Quantity = 1 });
+        Drop(refusedId);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(refusedId);
+
+        int reads = game.BankReads;
+        for (int pass = 0; pass < 10; pass++)
+        {
+            Drop(farmedId);
+            Assert.Equal(1, LoopPass(drop, game));
+            Accept(farmedId, 1);
+        }
+        Assert.True(game.BankReads - reads <= 1, $"bank read {game.BankReads - reads} times in 10 passes");
+    });
+
+    [Fact]
+    public void An_accepted_quantity_counts_for_the_next_refusal() => Run((drop, game) =>
+    {
+        const int id = 910032;
+        InventoryItem stack = new() { ID = id, Name = "Stacked", Quantity = 295, MaxStack = 300 };
+        game.Inventory.Add(stack);
+        Drop(910033); // refused, so that a snapshot is taken with 295
+        Refuse(910033);
+        Drop(id);
+        Accept(id, 5);
+        stack.Quantity = 300;
+
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game)); // the other refused drop is held back
+        Refuse(id);
+        ExpireHeld(drop); // the real quantity is the one counted: no reason to ask again
+        Assert.Equal(0, LoopPass(drop, game));
+    });
+
+    // Review of #82: a server refusal with no visible reason must not hold a drop back for good.
+    [Fact]
+    public void A_refused_drop_is_asked_for_again_after_a_while() => Run((drop, game) =>
+    {
+        const int id = 910034;
+        game.Inventory.Add(new InventoryItem { ID = id, Name = "Stacked", Quantity = 10, MaxStack = 300 });
+        Drop(id);
+        Assert.Equal(1, LoopPass(drop, game));
+        Refuse(id);
+        Assert.Equal(0, LoopPass(drop, game));
+
+        typeof(ScriptDrop).GetField("_refusalRetryAfter", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(drop, TimeSpan.Zero);
+        Assert.Equal(1, LoopPass(drop, game));
+    });
 }

@@ -40,7 +40,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         // Held quantities the game reports changing: the next check reads them again instead of using the snapshot.
         StrongReferenceMessenger.Default.Register<ScriptDrop, ItemSoldMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
         StrongReferenceMessenger.Default.Register<ScriptDrop, ItemBoughtMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
-        StrongReferenceMessenger.Default.Register<ScriptDrop, ItemAddedToBankMessage, int>(this, (int)MessageChannels.GameEvents, (r, _) => r._held = null);
+        // Not for items added to the bank: moving one there keeps the total, and a drop sent there is counted by PickupResult.
         Messenger.Register<ScriptDrop, PropertyChangedMessage<bool>>(this, OptionsChanged);
 
         _timerDrops = new(TimeSpan.FromMilliseconds(1000));
@@ -82,7 +82,10 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     public IEnumerable<int> ToPickupIDs => _toPickupIDs.Items;
     // Refused drop IDs, with the free slots and the quantity held (inventory + bank + temp) at the time of the refusal.
     private readonly ConcurrentDictionary<int, Refusal> _refusedIDs = new();
-    private readonly record struct Refusal(int Bag, int Misc, int Held);
+    private readonly record struct Refusal(int Bag, int Misc, int Held, long At);
+    // A refused drop is asked for again after this long even if nothing changed, in case the server refused it for a
+    // reason not seen here (a stack that isn't full). Not readonly: the tests shorten it.
+    private TimeSpan _refusalRetryAfter = TimeSpan.FromMinutes(1);
     // Set only on the automatic loop, so its pickups stop waiting as soon as it is cancelled.
     private readonly AsyncLocal<CancellationToken?> _loopToken = new();
     private readonly SynchronizedList<ItemBase> _currentDropInfos = new();
@@ -126,10 +129,10 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     private (int Bag, int Misc) FreeSlots() => (Inventory.FreeSlots, Inventory.MiscFreeSlots);
 
     // Already held when refused: "Item already in your Bank" or a full stack. A freed slot changes neither, so wait until
-    // the held quantity moves (unbanked, used, sold). Not held: the bag was full, so a freed slot is worth a retry.
+    // the held quantity moves (used, sold; unbanking keeps the total). Not held: the bag was full, so a freed slot is worth a retry.
     private bool CanRetry(int id, Refusal refused)
     {
-        if (Held(id) != refused.Held)
+        if (Stopwatch.GetElapsedTime(refused.At) >= _refusalRetryAfter || Held(id) != refused.Held)
             return true;
         if (refused.Held > 0)
             return false;
@@ -140,7 +143,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
     private Refusal NewRefusal(int id)
     {
         (int bag, int misc) = FreeSlots();
-        return new(bag, misc, Held(id));
+        return new(bag, misc, Held(id), Stopwatch.GetTimestamp());
     }
 
     // Reading the inventory, bank and temp items makes Flash serialize each whole list on the game's UI thread, so
@@ -177,6 +180,20 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
             }
         }
         return snapshot.Quantities.GetValueOrDefault(id);
+    }
+
+    // Counts a pickup in the snapshot instead of reading every list again: while farming, a drop is accepted on almost
+    // every pass. The age stays, so a pickup counted twice or missed by a read going on now is corrected in seconds.
+    private void AddHeld(int id, int quantity)
+    {
+        while (_held is { } snapshot)
+        {
+            HeldSnapshot? updated = quantity > 0
+                ? snapshot with { Quantities = new(snapshot.Quantities) { [id] = snapshot.Quantities.GetValueOrDefault(id) + quantity } }
+                : null; // quantity not known: read again
+            if (Interlocked.CompareExchange(ref _held, updated, snapshot) == snapshot)
+                return;
+        }
     }
 
     private HeldSnapshot TakeHeldSnapshot()
@@ -456,7 +473,7 @@ public partial class ScriptDrop : ObservableRecipient, IScriptDrop, IAsyncDispos
         }
 
         recipient._refusedIDs.TryRemove(message.ItemID, out _);
-        recipient._held = null; // the held quantity just changed
+        recipient.AddHeld(message.ItemID, message.Quantity);
         recipient._currentDropInfos.Remove(d => d.ID == message.ItemID);
         recipient.OnPropertyChanged(nameof(recipient.CurrentDropInfos));
         recipient.OnPropertyChanged(nameof(recipient.CurrentDrops));
