@@ -12,6 +12,8 @@ public static class Program
     {
         switch (args.FirstOrDefault())
         {
+            case CopyDataReceiver.Argument:
+                return CopyDataReceiver.Run(int.Parse(args[1]));
             case "set-setting":
             {
                 // set-setting <role> <key> <count>: saves 1..count to one setting
