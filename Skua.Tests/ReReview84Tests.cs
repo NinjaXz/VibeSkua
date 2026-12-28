@@ -196,6 +196,23 @@ public class ReReview84Tests
         Assert.False(limits.HasSavedSettings);
     }
 
+    // Found in the game: a volume given back as "0,6" became NaN on a Windows with a decimal comma.
+    [Fact]
+    public void Numbers_go_to_flash_with_a_decimal_point_in_every_language()
+    {
+        System.Globalization.CultureInfo before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new("pt-BR");
+            Assert.Equal("<number>0.6</number>", Skua.App.Avalonia.Flash.FlashUtil.ToFlashXml(0.6));
+            Assert.Equal("<number>-3</number>", Skua.App.Avalonia.Flash.FlashUtil.ToFlashXml(-3));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
     [Fact]
     public void A_hidden_tab_limits_graphics_but_keeps_the_sound()
     {
