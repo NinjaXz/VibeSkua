@@ -1,3 +1,51 @@
+# VibeSkua v2.1.7
+
+## What's New in 2.1.7
+
+### Script Option Profiles (New Feature)
+Keep several sets of options for the same script and switch between them.
+- **Named Profiles**: Create, rename and delete profiles in the Script Loader and in the Manager's Accounts tab. A new profile starts as a copy of the selected one, and "Default" is the script's own options.
+- **Per Account**: Each account remembers the last profile it used for each script.
+- **Army Queue and Task Scheduler**: Pick a profile per squad, per member or per scheduled script.
+
+### Save All Logs (New)
+- **Save All Logs...** in the client window's menu saves the Script log of every client in that window into one folder.
+
+### Lower Memory and CPU Use
+- Bank, inventory and quest lists are only sent again when they changed, and status values are read together, so scripts and many open clients put less load on the game.
+- Hidden tabs and headless mode limit FPS and quality, then give back the account's own settings.
+- Scripts compile in a separate helper process, so the compiler's memory is freed afterwards.
+- **Run Clients As 32-bit** (experimental, off by default): much less memory per client. Needs the 32-bit .NET 10 Desktop Runtime and 32-bit Flash; without them clients run as 64-bit.
+- **Draw Windows With Processor** (experimental, off by default): saves about 85 MB per client for some extra processor work.
+
+### Scripts, Items and Drops
+- Fixed "Could not equip class" when the class was already equipped. Equips refused right after combat wait for the fight to end and are sent again.
+- Stopping a script no longer closes the client, and a stop while a queued script compiles no longer skips the next one.
+- A failed inventory or bank read is tried again instead of looking like an empty list.
+- Drops the server refuses (already in the bank, or a full stack) are no longer requested over and over.
+- `Bank.ToInventory` reports whether the item really moved, and wall and floor items count as house items.
+
+### Login and Relogin
+- Login All skips accounts that are already in game.
+- Relogin stays on the preferred server after a short connection failure, and logging out stops a relogin in progress.
+
+### ButlerV5
+- **Keep buffing with no enemy** (experimental, off by default): casts the class's friendly skills while there is nothing to fight.
+- Butlers follow the master out of rooms without a room number, such as the house after a script stops, and with Streamer Mode on.
+- "Copy master's walking" no longer sends butlers to the top left of the screen after a cell change.
+
+### Other Fixes
+- Accounts and groups are no longer wiped when the settings file is busy or a client was killed while saving.
+- Group and account buttons in the Manager keep working after switching tabs.
+- Hotkeys go to the window in front when several VibeSkua windows are open.
+- Sound comes back when headless mode is turned off, also on the login screen and on Windows with a decimal comma.
+- Client windows share one taskbar button.
+- Scrolling lists fade out at the edges while there is more to scroll.
+
+Thanks to @stinxts for most of the work in this release.
+
+**Full Changelog**: https://github.com/NinjaXz/VibeSkua/compare/v2.1.6...v2.1.7
+
 # VibeSkua v2.1.6
 
 ## What's New in 2.1.6
