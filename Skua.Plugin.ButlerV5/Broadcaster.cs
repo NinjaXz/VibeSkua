@@ -29,7 +29,6 @@ public class Broadcaster
 
     private string _lastUsername = "";
     private string _lastWritten = "";
-    private string _lastKnownRoom = "1";
     private volatile string _lastServer = "";
     private bool _lastOffGoto;
     private string _lastClassName = "";
@@ -256,7 +255,10 @@ public class Broadcaster
                 try { className = player.CurrentClass?.Name; }
                 catch { }
             }
-            string fullName = Text(game, 6)?.Trim().Split(' ').Last() ?? "";
+            // Unreadable is not the same as "has no number": keep the previous file contents.
+            string? areaName = Text(game, 6);
+            if (string.IsNullOrEmpty(areaName))
+                return false;
             string cell = Text(game, 7) ?? "";
             string pad = Text(game, 8) ?? "";
             string following = SafeGet(_followingProvider) ?? "";
@@ -302,7 +304,7 @@ public class Broadcaster
                     Server = server,
                     ClassName = _lastClassName,
                     Map = mapName,
-                    Room = ResolveRoom(fullName),
+                    Room = RoomName.NumberOf(areaName),
                     Cell = cell,
                     Pad = pad,
                     LoggedIn = true,
@@ -347,7 +349,7 @@ public class Broadcaster
         "world.myAvatar.dataLeaf.intState",
         "objServerInfo.sName",
         "uoPref.bGoto",
-        "ui.mcInterface.areaList.title.t1.text",
+        "world.strAreaName",
         "world.strFrame",
         "world.strPad",
     };
@@ -422,31 +424,5 @@ public class Broadcaster
 
         DebugLog.Log("Broadcaster", $"WRITE FAILED: {DebugLog.Describe(data)}");
         return false;
-    }
-
-    /// <summary>
-    /// The joinable room number isn't a direct property; Map.FullName reads the room
-    /// title from the game UI (e.g. "ultradage-100000"). Falls back to the last room
-    /// we managed to read, so a mid-transition write doesn't corrupt the value.
-    /// </summary>
-    private string ResolveRoom(string fullName)
-    {
-        try
-        {
-            int dash = fullName.LastIndexOf('-');
-            if (dash > 0 && dash < fullName.Length - 1)
-            {
-                string room = fullName[(dash + 1)..];
-                if (room.All(char.IsDigit))
-                {
-                    _lastKnownRoom = room;
-                    return room;
-                }
-            }
-        }
-        catch
-        {
-        }
-        return _lastKnownRoom;
     }
 }
